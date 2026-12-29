@@ -1,0 +1,359 @@
+from __future__ import annotations
+
+import json
+import math
+import secrets
+import uuid
+from typing import List, Optional
+
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, status
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from .config import settings
+from .db import Base, SessionLocal, get_db, engine
+from .models import (
+    AreaModel,
+    CandidateReviewModel,
+    FieldReportModel,
+    JobModel,
+    LayerOutputModel,
+)
+from .services.insar_service import check_insar_coverage, compute_insar_window
+from .services.sentinel2_service import check_sentinel2_coverage, compute_sentinel2_indices
+from .services.storage_cache import upload_layer_json_if_configured
+
+Base.metadata.create_all(bind=engine)
+
+app = FastAPI(
+    title="زمین‌نگار میراث — Backend API",
+    version="1.0.0",
+    description="Lightweight FastAPI + Rasterio COG service for Sentinel-2 and InSAR screening layers.",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def verify_token(authorization: Optional[str] = Header(default=None)):
+    expected = settings.API_BEARER_TOKEN
+    if not expected:
+        return
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="توکن Bearer الزامی است.",
+        )
+    supplied = authorization[len("Bearer ") :].strip()
+    if not secrets.compare_digest(supplied, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="توکن نامعتبر است.",
+        )
+
+
+class AreaCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    min_lat: float = Field(ge=-80.0, le=80.0)
+    max_lat: float = Field(ge=-80.0, le=80.0)
+    min_lon: float = Field(ge=-180.0, le=180.0)
+    max_lon: float = Field(ge=-180.0, le=180.0)
+    area_width_meters: float = Field(default=1000.0, gt=50.0, le=10000.0)
+
+
+class JobCreateRequest(BaseModel):
+    layers: List[str] = Field(default_factory=lambda: ["s2_ndmi", "s2_smtv", "insar_velocity"])
+
+
+class ReviewCreateRequest(BaseModel):
+    decision: str = Field(min_length=1, max_length=32)
+    reason: str = Field(default="", max_length=2000)
+
+
+class FieldReportCreateRequest(BaseModel):
+    client_uuid: str = Field(min_length=4, max_length=128)
+    candidate_key: str = Field(min_length=1, max_length=128)
+    lat: float = Field(ge=-90.0, le=90.0)
+    lon: float = Field(ge=-180.0, le=180.0)
+    finding_type: str = Field(min_length=1, max_length=255)
+    observation: str = Field(min_length=1, max_length=4000)
+
+
+def _approx_width_meters(min_lat: float, max_lat: float, min_lon: float, max_lon: float) -> float:
+    mid_lat = math.radians((min_lat + max_lat) / 2.0)
+    h = abs(max_lat - min_lat) * 111320.0
+    w = abs(max_lon - min_lon) * 111320.0 * math.cos(mid_lat)
+    return max(h, w)
+
+
+@app.get("/health")
+def health():
+    return {
+        "status": "ok",
+        "service": "zeminegar-backend",
+        "insar_configured": bool(settings.INSAR_VELOCITY_TIFF_URL),
+        "firebase_storage_cache": bool(settings.FIREBASE_STORAGE_BUCKET),
+    }
+
+
+@app.post("/projects/areas", dependencies=[Depends(verify_token)])
+def register_area(req: AreaCreateRequest, db: Session = Depends(get_db)):
+    coords = (req.min_lat, req.max_lat, req.min_lon, req.max_lon, req.area_width_meters)
+    if not all(math.isfinite(v) for v in coords) or req.max_lat <= req.min_lat or req.max_lon <= req.min_lon:
+        raise HTTPException(status_code=400, detail="مختصات محدوده نامعتبر است.")
+    approx_w = _approx_width_meters(req.min_lat, req.max_lat, req.min_lon, req.max_lon)
+    if approx_w > settings.MAX_AOI_WIDTH_METERS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"بیشینه عرض مجاز روی این سرور {int(settings.MAX_AOI_WIDTH_METERS)} متر است.",
+        )
+    area_id = uuid.uuid4().hex[:16]
+    row = AreaModel(
+        id=area_id,
+        name=req.name.strip(),
+        min_lat=req.min_lat,
+        max_lat=req.max_lat,
+        min_lon=req.min_lon,
+        max_lon=req.max_lon,
+        area_width_meters=req.area_width_meters,
+    )
+    db.add(row)
+    db.commit()
+    return {"area_id": area_id, "name": row.name}
+
+
+@app.get("/areas/{area_id}/coverage", dependencies=[Depends(verify_token)])
+def get_area_coverage(area_id: str, db: Session = Depends(get_db)):
+    area = db.query(AreaModel).filter(AreaModel.id == area_id).first()
+    if not area:
+        raise HTTPException(status_code=404, detail="محدوده یافت نشد.")
+    s2 = check_sentinel2_coverage(area.min_lat, area.max_lat, area.min_lon, area.max_lon)
+    insar = check_insar_coverage(area.min_lat, area.max_lat, area.min_lon, area.max_lon)
+    return {
+        "area_id": area.id,
+        "layers": [
+            s2,
+            {
+                **s2,
+                "layer_name": "s2_smtv",
+                "note_fa": s2["note_fa"].replace("Sentinel-2 L2A", "شاخص رطوبت خاک لخت SMTVI"),
+            },
+            insar,
+        ],
+    }
+
+
+def _run_processing_job(job_id: str, area_id: str, requested_layers: List[str]):
+    db = SessionLocal()
+    try:
+        job = db.query(JobModel).filter(JobModel.id == job_id).first()
+        area = db.query(AreaModel).filter(AreaModel.id == area_id).first()
+        if not job or not area:
+            return
+
+        job.status = "running"
+        job.progress = 0.15
+        job.message = "در حال جستجوی تصویر کم‌ابر Sentinel-2 در STAC..."
+        db.commit()
+
+        produced: List[str] = []
+        notes: List[str] = []
+        wants_s2 = any(l in requested_layers for l in ("s2_ndmi", "s2_smtv"))
+        wants_insar = "insar_velocity" in requested_layers
+
+        if wants_s2:
+            s2_layers, s2_msg = compute_sentinel2_indices(
+                area.min_lat,
+                area.max_lat,
+                area.min_lon,
+                area.max_lon,
+                grid_size=min(settings.TARGET_GRID_SIZE, 48),
+            )
+            notes.append(s2_msg)
+            for layer in s2_layers:
+                if layer["layer_name"] not in requested_layers:
+                    continue
+                storage_uri = upload_layer_json_if_configured(
+                    f"layers/{area_id}/{job_id}_{layer['layer_name']}.json", layer
+                )
+                db.add(
+                    LayerOutputModel(
+                        id=f"{job_id}_{layer['layer_name']}",
+                        job_id=job_id,
+                        area_id=area_id,
+                        layer_name=layer["layer_name"],
+                        source=layer["source"],
+                        resolution_meters=layer["resolution_meters"],
+                        scene_date=layer["scene_date"],
+                        cloud_cover_pct=layer["cloud_cover_pct"],
+                        unit=layer["unit"],
+                        rows=layer["rows"],
+                        cols=layer["cols"],
+                        min_value=layer["min_value"],
+                        max_value=layer["max_value"],
+                        payload_json=json.dumps(layer, ensure_ascii=False),
+                        storage_uri=storage_uri,
+                    )
+                )
+                produced.append(layer["layer_name"])
+            job.progress = 0.68
+            job.message = "لایه Sentinel-2 بررسی شد؛ در حال بررسی نشست زمین InSAR..."
+            db.commit()
+
+        if wants_insar:
+            insar = compute_insar_window(
+                area.min_lat,
+                area.max_lat,
+                area.min_lon,
+                area.max_lon,
+                grid_size=32,
+            )
+            if insar is not None:
+                storage_uri = upload_layer_json_if_configured(
+                    f"layers/{area_id}/{job_id}_insar_velocity.json", insar
+                )
+                db.add(
+                    LayerOutputModel(
+                        id=f"{job_id}_insar_velocity",
+                        job_id=job_id,
+                        area_id=area_id,
+                        layer_name="insar_velocity",
+                        source=insar["source"],
+                        resolution_meters=insar["resolution_meters"],
+                        scene_date=insar["scene_date"],
+                        cloud_cover_pct=None,
+                        unit=insar["unit"],
+                        rows=insar["rows"],
+                        cols=insar["cols"],
+                        min_value=insar["min_value"],
+                        max_value=insar["max_value"],
+                        payload_json=json.dumps(insar, ensure_ascii=False),
+                        storage_uri=storage_uri,
+                    )
+                )
+                produced.append("insar_velocity")
+                notes.append("لایه سرعت نشست زمین InSAR برش داده شد.")
+            else:
+                notes.append("لایه InSAR پیکربندی نشده یا خارج از پوشش محدوده است.")
+
+        job.status = "done"
+        job.progress = 1.0
+        job.produced_layers_json = json.dumps(produced)
+        job.message = " | ".join(notes) if notes else "پردازش پایان یافت."
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        job = db.query(JobModel).filter(JobModel.id == job_id).first()
+        if job:
+            job.status = "failed"
+            job.error_text = str(exc)
+            job.message = f"خطا در پردازش: {exc}"
+            db.commit()
+    finally:
+        db.close()
+
+
+@app.post("/areas/{area_id}/jobs", dependencies=[Depends(verify_token)])
+def create_job(
+    area_id: str,
+    req: JobCreateRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    area = db.query(AreaModel).filter(AreaModel.id == area_id).first()
+    if not area:
+        raise HTTPException(status_code=404, detail="محدوده یافت نشد.")
+    allowed_layers = {"s2_ndmi", "s2_smtv", "insar_velocity"}
+    filtered_layers = [l for l in req.layers if l in allowed_layers]
+    if not filtered_layers:
+        raise HTTPException(
+            status_code=400,
+            detail="حداقل یک لایه معتبر (s2_ndmi, s2_smtv, insar_velocity) باید انتخاب شود.",
+        )
+    job_id = uuid.uuid4().hex[:16]
+    job = JobModel(
+        id=job_id,
+        area_id=area_id,
+        status="queued",
+        progress=0.05,
+        message="در صف پردازش...",
+        requested_layers_json=json.dumps(filtered_layers),
+        produced_layers_json="[]",
+    )
+    db.add(job)
+    db.commit()
+    background_tasks.add_task(_run_processing_job, job_id, area_id, filtered_layers)
+    return {"job_id": job_id, "status": "queued"}
+
+
+@app.get("/jobs/{job_id}", dependencies=[Depends(verify_token)])
+def get_job(job_id: str, db: Session = Depends(get_db)):
+    job = db.query(JobModel).filter(JobModel.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="کار پردازشی یافت نشد.")
+    return {
+        "job_id": job.id,
+        "area_id": job.area_id,
+        "status": job.status,
+        "progress": job.progress,
+        "message": job.message,
+        "produced_layers": json.loads(job.produced_layers_json or "[]"),
+        "error": job.error_text,
+    }
+
+
+@app.get("/jobs/{job_id}/layers/{layer_name}", dependencies=[Depends(verify_token)])
+def get_job_layer(job_id: str, layer_name: str, db: Session = Depends(get_db)):
+    row = (
+        db.query(LayerOutputModel)
+        .filter(LayerOutputModel.job_id == job_id, LayerOutputModel.layer_name == layer_name)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="لایه مورد نظر تولید نشده است.")
+    payload = json.loads(row.payload_json)
+    if row.storage_uri:
+        payload["storage_uri"] = row.storage_uri
+    return payload
+
+
+@app.post("/candidates/{candidate_key}/reviews", dependencies=[Depends(verify_token)])
+def save_review(candidate_key: str, req: ReviewCreateRequest, db: Session = Depends(get_db)):
+    normalized_decision = req.decision.strip().lower()
+    allowed_decisions = {"pending", "visit", "reject", "needs_data", "needs_more_data", "for_visit", "rejected"}
+    if normalized_decision not in allowed_decisions:
+        raise HTTPException(
+            status_code=400,
+            detail="مقدار تصمیم بازبین نامعتبر است.",
+        )
+    row = CandidateReviewModel(
+        candidate_key=candidate_key[:128],
+        decision=normalized_decision,
+        reason=req.reason.strip(),
+    )
+    db.add(row)
+    db.commit()
+    return {"ok": True, "id": row.id, "candidate_key": candidate_key}
+
+
+@app.post("/field-reports", dependencies=[Depends(verify_token)])
+def save_field_report(req: FieldReportCreateRequest, db: Session = Depends(get_db)):
+    existing = db.query(FieldReportModel).filter(FieldReportModel.client_uuid == req.client_uuid).first()
+    if existing:
+        return {"ok": True, "id": existing.id, "duplicate": True}
+    row = FieldReportModel(
+        client_uuid=req.client_uuid,
+        candidate_key=req.candidate_key,
+        lat=req.lat,
+        lon=req.lon,
+        finding_type=req.finding_type,
+        observation=req.observation,
+    )
+    db.add(row)
+    db.commit()
+    return {"ok": True, "id": row.id, "duplicate": False}

@@ -1,0 +1,6 @@
+{
+  "name": "زمین‌نگار میراث",
+  "description": "تحلیل علمی توپوگرافی DEM با فیلترهای LRM و TPI، مصورسازی ۲بعدی و ۳بعدی داده‌های ژئوفیزیک و خروجی استاندارد GRD/CSV/KML",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

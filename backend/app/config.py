@@ -1,0 +1,20 @@
+import os
+
+
+class Settings:
+    DATABASE_URL: str = os.getenv("DATABASE_URL", "").strip()
+    API_BEARER_TOKEN: str = os.getenv("API_BEARER_TOKEN", "").strip()
+    STAC_API_URL: str = os.getenv(
+        "STAC_API_URL", "https://earth-search.aws.element84.com/v1"
+    ).strip()
+    INSAR_VELOCITY_TIFF_URL: str = os.getenv("INSAR_VELOCITY_TIFF_URL", "").strip()
+    FIREBASE_STORAGE_BUCKET: str = os.getenv("FIREBASE_STORAGE_BUCKET", "").strip()
+    GOOGLE_APPLICATION_CREDENTIALS_JSON: str = os.getenv(
+        "GOOGLE_APPLICATION_CREDENTIALS_JSON", ""
+    ).strip()
+    MAX_AOI_WIDTH_METERS: float = float(os.getenv("MAX_AOI_WIDTH_METERS", "5000"))
+    MAX_CLOUD_COVER: float = float(os.getenv("MAX_CLOUD_COVER", "30"))
+    TARGET_GRID_SIZE: int = int(os.getenv("TARGET_GRID_SIZE", "64"))
+
+
+settings = Settings()

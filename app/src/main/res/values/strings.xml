@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">زمین‌نگار میراث</string>
+    <string name="app_subtitle">تحلیل علمی توپوگرافی و داده‌های ژئوفیزیک</string>
+    <string name="tab_projects">پروژه‌ها</string>
+    <string name="tab_analysis">تحلیل ۲بعدی</string>
+    <string name="tab_viewer3d">نمایش ۳بعدی</string>
+    <string name="tab_guide">اعتبارسنجی</string>
+    <string name="action_new_scan">اسکن DEM آنلاین</string>
+    <string name="action_import_file">ورود فایل میدانی</string>
+    <string name="action_export">خروجی و گزارش</string>
+    <string name="action_delete">حذف پروژه</string>
+    <string name="action_retry">تلاش مجدد</string>
+    <string name="action_use_gps">مختصات فعلی GPS</string>
+    <string name="error_invalid_coords">لطفاً عرض جغرافیایی بین ۹۰- تا ۹۰ و طول جغرافیایی بین ۱۸۰- تا ۱۸۰ وارد کنید.</string>
+    <string name="error_network_dem">خطا در دریافت داده ارتفاعی آنلاین. اتصال اینترنت را بررسی کنید یا فایل آفلاین وارد نمایید.</string>
+    <string name="error_import_format">فرمت فایل نامعتبر است. ستون‌های عددی X, Y, Z (یا Lat, Lon, Val) را در فایل CSV/XYZ/KML بررسی کنید.</string>
+    <string name="badge_surface_dem">سطحی · DEM</string>
+    <string name="badge_subsurface_geo">زیرسطحی · میدانی</string>
+    <string name="badge_sample_data">نمونه آموزشی</string>
+</resources>

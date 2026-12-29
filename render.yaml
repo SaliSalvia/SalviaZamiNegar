@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: zeminegar-backend
+    runtime: docker
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: zeminegar-db
+          property: connectionString
+      - key: API_BEARER_TOKEN
+        generateValue: true
+      - key: STAC_API_URL
+        value: https://earth-search.aws.element84.com/v1
+      - key: INSAR_VELOCITY_TIFF_URL
+        value: ""
+      - key: FIREBASE_STORAGE_BUCKET
+        value: ""
+      - key: GOOGLE_APPLICATION_CREDENTIALS_JSON
+        value: ""
+
+databases:
+  - name: zeminegar-db
+    plan: free
