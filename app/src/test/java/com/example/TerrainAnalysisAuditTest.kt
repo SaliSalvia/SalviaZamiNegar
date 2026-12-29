@@ -311,5 +311,143 @@ class TerrainAnalysisAuditTest {
         assertTrue("MSRM must remain completely finite", analysis.msrmGrid.values.all { it.isFinite() })
         assertTrue("SVF must remain completely finite", analysis.svfGrid.values.all { it.isFinite() })
         assertTrue("Negative openness must remain completely finite", analysis.negativeOpennessGrid!!.values.all { it.isFinite() })
+        assertTrue("Raw sanitized grid must remain completely finite", analysis.rawGrid.values.all { it.isFinite() })
+        assertTrue("Sink depth must remain completely finite", analysis.sinkDepthGrid.values.all { it.isFinite() })
+        assertTrue("TPI must remain completely finite", analysis.tpiGrid.values.all { it.isFinite() })
+        assertTrue("Slope must remain completely finite", analysis.slopeGrid.values.all { it.isFinite() })
+        assertTrue("Hillshade must remain completely finite", analysis.hillshadeGrid.values.all { it.isFinite() })
+        assertTrue("Relief must remain finite", analysis.reliefMeters.isFinite())
+        assertTrue("Contours must have finite coordinates", analysis.contours.all {
+            it.x1.isFinite() && it.y1.isFinite() && it.x2.isFinite() && it.y2.isFinite() && it.level.isFinite()
+        })
+    }
+
+    @Test
+    fun subtleQanatChainPreservedDespiteManyStrongerIsolatedAnomalies() {
+        val n = 80
+        val vals = FloatArray(n * n) { 1200f }
+        // 16 strong isolated mounds far from the qanat line
+        val isolatedCoords = listOf(
+            8 to 8, 8 to 24, 8 to 40, 8 to 56, 8 to 70,
+            24 to 70, 40 to 70, 56 to 70, 70 to 70, 70 to 56,
+            70 to 40, 70 to 24, 70 to 8, 56 to 8, 40 to 8, 24 to 8
+        )
+        for ((mr, mc) in isolatedCoords) {
+            vals[mr * n + mc] += 14f
+        }
+        // 4 subtle collinear qanat shaft depressions inside the plain
+        val shafts = listOf(30 to 24, 30 to 34, 30 to 44, 30 to 54)
+        for ((sr, sc) in shafts) {
+            for (dr in -1..1) {
+                for (dc in -1..1) {
+                    vals[(sr + dr) * n + (sc + dc)] -= if (dr == 0 && dc == 0) 3.4f else 1.4f
+                }
+            }
+        }
+        val bounds = GeoBounds(33.9, 33.910, 51.4, 51.412)
+        val grid = ScalarGrid(n, n, bounds, vals, vals.minOrNull()!!, vals.maxOrNull()!!, "m")
+        val analysis = TerrainAnalysisEngine.analyze(grid, filterRadiusCells = 5, anomalySigmaThreshold = 1.4f)
+
+        assertTrue("Expected subtle qanat chain to be preserved", analysis.qanatChains.isNotEmpty())
+        val validIds = analysis.anomalies.map { it.id }.toSet()
+        for (chain in analysis.qanatChains) {
+            assertTrue("All chain nodeIds must exist in final anomalies list", chain.nodeIds.all { it in validIds })
+        }
+    }
+
+    @Test
+    fun threeNodeQanatChainWithOneCollapsedShaftDetected() {
+        val n = 64
+        val vals = FloatArray(n * n) { 1250f }
+        // 3 collinear shafts with spacing 10 cells and 20 cells (1 missing shaft in between)
+        val shafts = listOf(15 to 15, 25 to 25, 45 to 45)
+        for ((sr, sc) in shafts) {
+            for (dr in -1..1) {
+                for (dc in -1..1) {
+                    vals[(sr + dr) * n + (sc + dc)] -= if (dr == 0 && dc == 0) 6.5f else 2.6f
+                }
+            }
+        }
+        val bounds = GeoBounds(33.9, 33.908, 51.4, 51.410)
+        val grid = ScalarGrid(n, n, bounds, vals, vals.minOrNull()!!, vals.maxOrNull()!!, "m")
+        val analysis = TerrainAnalysisEngine.analyze(grid, filterRadiusCells = 5, anomalySigmaThreshold = 1.5f)
+
+        assertTrue("Expected 3-node qanat chain with 1 missing shaft to be detected", analysis.qanatChains.isNotEmpty())
+        val chain = analysis.qanatChains.first()
+        assertEquals(3, chain.nodeIds.size)
+        assertTrue("Chain must flag inferred missing shaft gap", chain.hasInferredGap)
+    }
+
+    @Test
+    fun negativeOpennessHighInDepressionAndLowOnMound() {
+        val n = 48
+        val vals = FloatArray(n * n) { idx ->
+            val r = idx / n
+            val c = idx % n
+            val drPit = (r - 24).toFloat()
+            val dcPit = (c - 14).toFloat()
+            val drMound = (r - 24).toFloat()
+            val dcMound = (c - 34).toFloat()
+            val pit = -8f * exp(-(drPit * drPit + dcPit * dcPit) / 10f)
+            val mound = 8f * exp(-(drMound * drMound + dcMound * dcMound) / 10f)
+            1000f + pit + mound
+        }
+        val bounds = GeoBounds(35.0, 35.005, 51.0, 51.006)
+        val grid = ScalarGrid(n, n, bounds, vals, vals.minOrNull()!!, vals.maxOrNull()!!, "m")
+        val analysis = TerrainAnalysisEngine.analyze(grid, filterRadiusCells = 5, anomalySigmaThreshold = 1.4f)
+
+        val negOpenPit = analysis.negativeOpennessGrid!!.get(24, 14)
+        val posOpenPit = analysis.opennessGrid.get(24, 14)
+        val negOpenMound = analysis.negativeOpennessGrid.get(24, 34)
+        assertTrue("Negative openness inside pit ($negOpenPit) must exceed 93.5°", negOpenPit > 93.5f)
+        assertTrue("Positive openness inside pit ($posOpenPit) must be below 86.5°", posOpenPit < 86.5f)
+        assertTrue("Negative openness on mound ($negOpenMound) must be below 86.5°", negOpenMound < 86.5f)
+
+        val summary = SurveyProjectSummary(
+            id = 2L, name = "آزمون گشودگی", mode = SurveyMode.SURFACE_DEM,
+            centerLat = bounds.centerLat, centerLon = bounds.centerLon, areaWidthMeters = 550.0,
+            sourceLabel = "Benchmark", resolutionMeters = 10.0, rows = n, cols = n,
+            minValue = grid.minValue, maxValue = grid.maxValue, unit = "m",
+            crossValidationRmse = null, crossValidationNote = "", isSample = false, createdAt = 0L, notes = ""
+        )
+        val candidates = CandidateFusionEngine.buildCandidates(LoadedSurvey(summary, grid), analysis, emptyMap(), false)
+        val sinkCand = candidates.firstOrNull { it.row in 22..26 && it.col in 12..16 }
+        assertTrue("Expected depression candidate with openness evidence", sinkCand != null)
+        assertTrue(
+            "Sink supporting evidence should cite accurate openness pattern",
+            sinkCand!!.supportingEvidence.any { it.contains("گشودگی") }
+        )
+    }
+
+    @Test
+    fun csvSurferAndReportExportsIncludeConfidenceAndHandleNonFinite() {
+        val n = 20
+        val vals = FloatArray(n * n) { idx ->
+            val r = idx / n
+            val c = idx % n
+            if (r == 10 && c == 10) Float.NaN else 1000f + 5f * exp(-((r - 5) * (r - 5) + (c - 5) * (c - 5)) / 6f)
+        }
+        val bounds = GeoBounds(35.0, 35.004, 51.0, 51.005)
+        val grid = ScalarGrid(n, n, bounds, vals, Float.NaN, 1005f, "m")
+        val analysis = TerrainAnalysisEngine.analyze(grid, filterRadiusCells = 4, anomalySigmaThreshold = 1.4f)
+        val summary = SurveyProjectSummary(
+            id = 3L, name = "آزمون خروجی", mode = SurveyMode.SURFACE_DEM,
+            centerLat = bounds.centerLat, centerLon = bounds.centerLon, areaWidthMeters = 450.0,
+            sourceLabel = "Benchmark", resolutionMeters = 22.0, rows = n, cols = n,
+            minValue = analysis.rawGrid.minValue, maxValue = analysis.rawGrid.maxValue, unit = "m",
+            crossValidationRmse = 7.5, crossValidationNote = "", isSample = false, createdAt = 0L, notes = ""
+        )
+        val survey = LoadedSurvey(summary, analysis.rawGrid)
+        val candidates = CandidateFusionEngine.buildCandidates(survey, analysis, emptyMap(), false)
+
+        val csv = SurveyFormatConverter.toCsvXyz(analysis)
+        assertTrue(csv.lineSequence().first().contains("negative_openness_deg"))
+
+        val report = SurveyFormatConverter.toScientificReport(survey, analysis, candidates)
+        assertTrue(report.contains("اعتماد:"))
+        assertTrue(report.contains("منابع خطا:"))
+
+        val surfer = SurveyFormatConverter.toSurferAsciiGrid(grid)
+        assertTrue("Surfer export must use blanking sentinel instead of NaN", !surfer.contains("NaN") && surfer.contains("1.70141e+038"))
     }
 }

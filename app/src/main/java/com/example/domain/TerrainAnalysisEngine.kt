@@ -66,6 +66,25 @@ object TerrainAnalysisEngine {
         // 1) Local Relief Model (LRM — Hesse 2010) with odd-reflection boundary padding
         // so tilted planes incur zero false edge anomalies.
         val cleanRaw = sanitizeNonFinite(rawGrid.values, mean)
+        var cleanMin = Float.POSITIVE_INFINITY
+        var cleanMax = Float.NEGATIVE_INFINITY
+        for (v in cleanRaw) {
+            if (v < cleanMin) cleanMin = v
+            if (v > cleanMax) cleanMax = v
+        }
+        if (!cleanMin.isFinite() || !cleanMax.isFinite()) {
+            cleanMin = 0f
+            cleanMax = 0f
+        }
+        val cleanRawGrid = if (
+            cleanRaw === rawGrid.values &&
+            rawGrid.minValue.isFinite() &&
+            rawGrid.maxValue.isFinite()
+        ) {
+            rawGrid
+        } else {
+            rawGrid.copy(values = cleanRaw, minValue = cleanMin, maxValue = cleanMax)
+        }
         val smoothedMain = separableBoxBlur(cleanRaw, rows, cols, radius)
         val lrmVals = FloatArray(rows * cols)
         var lrmMin = Float.POSITIVE_INFINITY
@@ -126,7 +145,7 @@ object TerrainAnalysisEngine {
 
         // 3) Sky-View Factor (SVF), Positive Openness & Negative Openness (metric-isotropic bilinear rays)
         val svfResult = computeSvfAndOpenness(
-            rawGrid = ScalarGrid(rows, cols, bounds, cleanRaw, rawGrid.minValue, rawGrid.maxValue, rawGrid.unit),
+            rawGrid = cleanRawGrid,
             cellWidth = cellWidthMeters,
             cellHeight = cellHeightMeters,
             maxSearchRadiusCells = radius.coerceIn(4, 9)
@@ -136,7 +155,7 @@ object TerrainAnalysisEngine {
         val negativeOpennessGrid = svfResult.third
 
         // 4) Closed Depressions / Sink Depth (exact Priority-Flood, Barnes et al. 2014)
-        val sinkDepthGrid = computeClosedSinkDepth(rawGrid)
+        val sinkDepthGrid = computeClosedSinkDepth(cleanRawGrid)
 
         // 5) Topographic Position Index (TPI — annular ring)
         val tpiVals = FloatArray(rows * cols)
@@ -156,12 +175,12 @@ object TerrainAnalysisEngine {
                         if (cc < 0 || cc >= cols) continue
                         val distSq = dr * dr + dc * dc
                         if (distSq in (innerR * innerR)..(outerR * outerR)) {
-                            ringSum += rawGrid.values[rr * cols + cc]
+                            ringSum += cleanRaw[rr * cols + cc]
                             count++
                         }
                     }
                 }
-                val tpi = if (count > 0) rawGrid.values[r * cols + c] - (ringSum / count).toFloat() else 0f
+                val tpi = if (count > 0) cleanRaw[r * cols + c] - (ringSum / count).toFloat() else 0f
                 tpiVals[r * cols + c] = tpi
                 if (tpi < tpiMin) tpiMin = tpi
                 if (tpi > tpiMax) tpiMax = tpi
@@ -196,8 +215,8 @@ object TerrainAnalysisEngine {
                 val spanCols = (cRt - cLt).coerceAtLeast(1)
 
                 // r increases southward, so North is rUp and South is rDn
-                val dzDEast = (rawGrid.get(r, cRt) - rawGrid.get(r, cLt)).toDouble() / (spanCols * cellWidthMeters)
-                val dzDNorth = (rawGrid.get(rUp, c) - rawGrid.get(rDn, c)).toDouble() / (spanRows * cellHeightMeters)
+                val dzDEast = (cleanRawGrid.get(r, cRt) - cleanRawGrid.get(r, cLt)).toDouble() / (spanCols * cellWidthMeters)
+                val dzDNorth = (cleanRawGrid.get(rUp, c) - cleanRawGrid.get(rDn, c)).toDouble() / (spanRows * cellHeightMeters)
                 val gradSq = dzDEast * dzDEast + dzDNorth * dzDNorth
                 val slopeRad = atan(sqrt(gradSq))
                 val slopeDeg = Math.toDegrees(slopeRad).toFloat()
@@ -223,13 +242,13 @@ object TerrainAnalysisEngine {
         val hillGrid = ScalarGrid(rows, cols, bounds, hillVals, hillMin, hillMax.coerceAtLeast(hillMin + 0.01f), "")
 
         // 7) Contours
-        val contours = extractContours(rawGrid, contourLevels)
+        val contours = extractContours(cleanRawGrid, contourLevels)
 
         // 8) Local Anomalies: gather full pool first so qanat alignment sees subtle shafts
         val anomalyPool = detectLocalAnomalies(
             lrmGrid = lrmGrid,
             msrmGrid = msrmGrid,
-            rawGrid = rawGrid,
+            rawGrid = cleanRawGrid,
             sinkDepthGrid = sinkDepthGrid,
             lrmSmallVals = lrmSmallVals,
             lrmAltVals = lrmAltVals,
@@ -242,22 +261,25 @@ object TerrainAnalysisEngine {
         // 9) Collinear Qanat Shaft Chain Alignment Detector (Total Least Squares PCA + gap tolerance)
         val qanatChainsRaw = detectQanatChains(anomalyPool, cellWidthMeters, cellHeightMeters)
         val chainedIds = qanatChainsRaw.flatMap { it.nodeIds }.toSet()
-        // Keep all nodes that belong to accepted chains plus top remaining strong isolated anomalies
-        val anomalies = anomalyPool.filter { it.id in chainedIds || it.id <= 14 }
+        // Unconditionally keep every node belonging to an accepted qanat chain, then fill with top isolated anomalies
+        val chainNodes = anomalyPool.filter { it.id in chainedIds }
+        val isolatedNodes = anomalyPool
+            .filter { it.id !in chainedIds }
             .sortedByDescending { abs(it.deviation) }
-            .take(max(14, chainedIds.size))
-            .mapIndexed { idx, marker -> marker.copy(id = idx + 1) }
-        val oldToNewId = HashMap<Int, Int>(anomalies.size)
-        for (newM in anomalies) {
-            val orig = anomalyPool.firstOrNull { it.row == newM.row && it.col == newM.col && it.kind == newM.kind }
-            if (orig != null) oldToNewId[orig.id] = newM.id
+            .take(max(0, 14 - chainNodes.size))
+        val selectedOrig = (chainNodes + isolatedNodes).sortedByDescending { abs(it.deviation) }
+        val oldToNewId = HashMap<Int, Int>(selectedOrig.size)
+        val anomalies = selectedOrig.mapIndexed { idx, marker ->
+            val newId = idx + 1
+            oldToNewId[marker.id] = newId
+            marker.copy(id = newId)
         }
         val qanatChains = qanatChainsRaw.map { chain ->
-            chain.copy(nodeIds = chain.nodeIds.map { oldToNewId[it] ?: it })
-        }
+            chain.copy(nodeIds = chain.nodeIds.mapNotNull { oldToNewId[it] })
+        }.filter { it.nodeIds.size >= 3 }
 
         return ProcessedAnalysis(
-            rawGrid = rawGrid,
+            rawGrid = cleanRawGrid,
             lrmGrid = lrmGrid,
             msrmGrid = msrmGrid,
             svfGrid = svfGrid,
@@ -271,7 +293,7 @@ object TerrainAnalysisEngine {
             qanatChains = qanatChains,
             meanValue = mean,
             stdDev = stdDev,
-            reliefMeters = (rawGrid.maxValue - rawGrid.minValue).coerceAtLeast(0f),
+            reliefMeters = (cleanRawGrid.maxValue - cleanRawGrid.minValue).coerceAtLeast(0f),
             cellWidthMeters = cellWidthMeters,
             cellHeightMeters = cellHeightMeters,
             filterRadiusCells = radius,
@@ -524,22 +546,31 @@ object TerrainAnalysisEngine {
                 }
                 val sortedSpacings = spacings.sorted()
                 val baseStep = sortedSpacings.first().coerceAtLeast(1f)
-                val medianSpacing = sortedSpacings[sortedSpacings.size / 2].coerceAtLeast(1f)
+                val medianSpacing = (
+                    if (sortedSpacings.size % 2 == 1) {
+                        sortedSpacings[sortedSpacings.size / 2]
+                    } else {
+                        0.5f * (sortedSpacings[sortedSpacings.size / 2 - 1] + sortedSpacings[sortedSpacings.size / 2])
+                    }
+                    ).coerceAtLeast(1f)
+                // On 3-node chains (2 spacings), median blends the normal step and a missing-shaft gap; use baseStep.
+                val refSpacing = if (spacings.size == 2) baseStep else medianSpacing
+                val regularRange = if (spacings.size == 2) 0.70f..1.35f else 0.55f..1.48f
 
                 // Support at most one collapsed/missing shaft (~2x base spacing) on 3+ node chains
                 var gapCount = 0
                 var validRegularity = true
                 val normalizedSpacings = ArrayList<Float>(spacings.size)
                 for (d in spacings) {
-                    val ratioToMedian = d / medianSpacing
+                    val ratioToRef = d / refSpacing
                     val ratioToBase = d / baseStep
                     when {
-                        ratioToMedian in 0.55f..1.48f -> normalizedSpacings.add(d)
+                        ratioToRef in regularRange -> normalizedSpacings.add(d)
                         ratioToBase in 1.65f..2.35f && gapCount == 0 -> {
                             gapCount++
                             normalizedSpacings.add(d * 0.5f)
                         }
-                        ratioToMedian in 1.65f..2.35f && gapCount == 0 -> {
+                        ratioToRef in 1.65f..2.35f && gapCount == 0 -> {
                             gapCount++
                             normalizedSpacings.add(d * 0.5f)
                         }
@@ -906,12 +937,27 @@ object TerrainAnalysisEngine {
 
     private fun computeRobustMadSigma(values: FloatArray): Float {
         if (values.isEmpty()) return 0f
-        val sorted = values.filter { it.isFinite() }.sorted()
-        if (sorted.isEmpty()) return 0f
-        val median = sorted[sorted.size / 2]
-        val absDevs = FloatArray(sorted.size) { i -> abs(sorted[i] - median) }
-        absDevs.sort()
-        val mad = absDevs[absDevs.size / 2]
+        var finiteCount = 0
+        for (v in values) if (v.isFinite()) finiteCount++
+        if (finiteCount == 0) return 0f
+        val sorted = FloatArray(finiteCount)
+        var k = 0
+        for (v in values) if (v.isFinite()) sorted[k++] = v
+        sorted.sort()
+        val median = if (finiteCount % 2 == 1) {
+            sorted[finiteCount / 2]
+        } else {
+            0.5f * (sorted[finiteCount / 2 - 1] + sorted[finiteCount / 2])
+        }
+        for (i in 0 until finiteCount) {
+            sorted[i] = abs(sorted[i] - median)
+        }
+        sorted.sort()
+        val mad = if (finiteCount % 2 == 1) {
+            sorted[finiteCount / 2]
+        } else {
+            0.5f * (sorted[finiteCount / 2 - 1] + sorted[finiteCount / 2])
+        }
         return mad * 1.4826f
     }
 

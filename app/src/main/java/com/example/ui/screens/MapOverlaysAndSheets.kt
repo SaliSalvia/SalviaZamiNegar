@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Close
@@ -30,7 +31,6 @@ import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -405,7 +405,7 @@ fun PolygonDrawBar(
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.height(48.dp)
                     ) {
-                        Icon(Icons.Rounded.Undo, contentDescription = "واگردانی", modifier = Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "واگردانی", modifier = Modifier.size(18.dp))
                     }
                     OutlinedButton(
                         onClick = onClear,

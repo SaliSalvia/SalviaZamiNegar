@@ -256,7 +256,15 @@ def compute_sentinel2_indices(
     valid_ndmi = ndmi[np.isfinite(ndmi)]
     if valid_ndmi.size == 0:
         return [], "پیکسل معتبر کافی برای محاسبه NDMI پس از حذف ابر و سایه باقی نماند."
-    ndmi_median = float(np.median(valid_ndmi))
+
+    bare_mask = np.isfinite(ndmi) & np.isfinite(ndvi) & (ndvi < 0.30)
+    bare_ndmi = ndmi[bare_mask]
+    if bare_ndmi.size >= max(10, int(0.10 * valid_ndmi.size)):
+        ndmi_median = float(np.median(bare_ndmi))
+        baseline_note = "مبنای خاک لخت (NDVI<0.30)"
+    else:
+        ndmi_median = float(np.median(valid_ndmi))
+        baseline_note = "میانه کل محدوده"
 
     # SMTVI-style bare-soil moisture anomaly index: emphasizes moisture deviations where vegetation is sparse
     bare_weight = np.clip(1.0 - np.maximum(np.nan_to_num(ndvi, nan=0.0), 0.0), 0.15, 1.0)
@@ -306,7 +314,7 @@ def compute_sentinel2_indices(
             "idx",
             20.0,
             0.0,
-            f"شاخص رطوبت خاک لخت SMTVI از تصویر {date_str} (ابر محدوده: {aoi_cloud_pct:.1f}%، تعدیل‌شده با NDVI و ماسک SCL).{quality_warn}",
+            f"شاخص رطوبت خاک لخت SMTVI از تصویر {date_str} ({baseline_note}، ابر محدوده: {aoi_cloud_pct:.1f}%، تعدیل‌شده با NDVI و ماسک SCL).{quality_warn}",
         ),
     ]
     return layers, f"۲ لایه واقعی Sentinel-2 تاریخ {date_str} (ابر محدوده {aoi_cloud_pct:.1f}%، پیکسل معتبر {valid_pct:.0f}%) محاسبه شد."

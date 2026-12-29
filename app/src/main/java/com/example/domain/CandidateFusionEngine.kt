@@ -191,6 +191,7 @@ object CandidateFusionEngine {
         for (a in analysis.anomalies) {
             if (a.id in nodesInChains) continue
             val svfVal = analysis.svfGrid.get(a.row, a.col)
+            val posOpenVal = analysis.opennessGrid.get(a.row, a.col)
             val negOpenVal = analysis.negativeOpennessGrid?.get(a.row, a.col) ?: 90f
             val slopeVal = analysis.slopeGrid.get(a.row, a.col)
             val msrmVal = analysis.msrmGrid.get(a.row, a.col)
@@ -218,8 +219,9 @@ object CandidateFusionEngine {
                 if (svfVal < 0.90f) {
                     supporting.add(String.format(Locale.US, "کاهش ضریب دید آسمان (SVF = %.2f)", svfVal))
                 }
-                if (negOpenVal < 82f) {
-                    supporting.add(String.format(Locale.US, "کاهش گشودگی منفی در گودی (%.1f°)", negOpenVal))
+                // Yokoyama et al. (2002): in a pit/depression, negative openness rises above 90° and positive openness drops below 90°
+                if (negOpenVal > 93.5f || posOpenVal < 86.5f) {
+                    supporting.add(String.format(Locale.US, "الگوی گشودگی گودی (مثبت %.1f° / منفی %.1f°)", posOpenVal, negOpenVal))
                 }
             } else {
                 supporting.add(String.format(Locale.US, "برآمدگی موضعی LRM برابر %+.2f %s (Z = %+.1fσ مقاوم)", a.deviation, unit, a.robustZScore))
@@ -228,6 +230,9 @@ object CandidateFusionEngine {
                 }
                 if (slopeVal >= 4.0f) {
                     supporting.add(String.format(Locale.US, "شیب لبه واضح برابر %.1f°", slopeVal))
+                }
+                if (negOpenVal < 86.5f) {
+                    supporting.add(String.format(Locale.US, "کاهش گشودگی منفی در برآمدگی (%.1f°)", negOpenVal))
                 }
             }
 
@@ -273,8 +278,8 @@ object CandidateFusionEngine {
                 abs(a.deviation) >= stdRef * 1.5f || absZ >= 3.2f
             }
             val strongShape = when {
-                isMetricElevation && isSink -> a.sinkDepth >= 0.6f || (svfVal < 0.88f && negOpenVal < 82f)
-                isMetricElevation && !isSink -> slopeVal >= 5.0f || a.msrmAgreement >= 0.65f
+                isMetricElevation && isSink -> a.sinkDepth >= 0.6f || (svfVal < 0.88f && (negOpenVal > 93.5f || posOpenVal < 86.5f))
+                isMetricElevation && !isSink -> slopeVal >= 5.0f || a.msrmAgreement >= 0.65f || negOpenVal < 86.5f
                 else -> a.msrmAgreement >= 0.55f
             }
 
@@ -352,6 +357,7 @@ object CandidateFusionEngine {
                     EvidenceGrade.WEAK -> 2
                 }
             }.thenByDescending { it.chainLength }
+                .thenByDescending { it.confidenceScore }
                 .thenByDescending { abs(it.primaryDeviation) }
         ).mapIndexed { index, candidate ->
             candidate.copy(numericId = index + 1)

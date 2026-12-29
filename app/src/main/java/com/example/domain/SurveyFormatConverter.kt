@@ -57,9 +57,15 @@ object SurveyFormatConverter {
                 put("unit", c.unit)
                 put("sink_depth_m", c.sinkDepthMeters.takeIf { it.isFinite() }?.toDouble() ?: 0.0)
                 put("svf", c.svfValue.takeIf { it.isFinite() }?.toDouble() ?: 0.0)
+                put("confidence_score", c.confidenceScore)
+                put("robust_z_score", c.robustZScore.takeIf { it.isFinite() }?.toDouble() ?: 0.0)
+                if (c.linearityR2 != null && c.linearityR2.isFinite()) {
+                    put("linearity_r2", c.linearityR2.toDouble())
+                }
                 put("supporting", JSONArray(c.supportingEvidence))
                 put("contradicting", JSONArray(c.contradictingEvidence))
                 put("alternatives", JSONArray(c.alternativeExplanations))
+                put("error_sources", JSONArray(c.errorSources))
                 put("review_decision", c.reviewDecision.name)
                 put("review_reason", c.reviewReason)
             }
@@ -81,15 +87,30 @@ object SurveyFormatConverter {
 
     fun toSurferAsciiGrid(grid: ScalarGrid): String {
         val sb = StringBuilder(grid.rows * grid.cols * 10 + 128)
+        var minFinite = Float.POSITIVE_INFINITY
+        var maxFinite = Float.NEGATIVE_INFINITY
+        for (v in grid.values) {
+            if (v.isFinite()) {
+                if (v < minFinite) minFinite = v
+                if (v > maxFinite) maxFinite = v
+            }
+        }
+        val hdrMin = if (minFinite.isFinite()) minFinite else 0f
+        val hdrMax = if (maxFinite.isFinite()) maxFinite else 0f
         sb.appendLine("DSAA")
         sb.appendLine("${grid.cols} ${grid.rows}")
         sb.appendLine(String.format(Locale.US, "%.7f %.7f", grid.bounds.minLon, grid.bounds.maxLon))
         sb.appendLine(String.format(Locale.US, "%.7f %.7f", grid.bounds.minLat, grid.bounds.maxLat))
-        sb.appendLine(String.format(Locale.US, "%.4f %.4f", grid.minValue, grid.maxValue))
+        sb.appendLine(String.format(Locale.US, "%.4f %.4f", hdrMin, hdrMax))
         for (r in grid.rows - 1 downTo 0) {
             for (c in 0 until grid.cols) {
                 if (c > 0) sb.append(' ')
-                sb.append(String.format(Locale.US, "%.3f", grid.get(r, c)))
+                val v = grid.get(r, c)
+                if (v.isFinite()) {
+                    sb.append(String.format(Locale.US, "%.3f", v))
+                } else {
+                    sb.append("1.70141e+038")
+                }
             }
             sb.appendLine()
         }
@@ -98,21 +119,23 @@ object SurveyFormatConverter {
 
     fun toCsvXyz(analysis: ProcessedAnalysis): String {
         val raw = analysis.rawGrid
-        val sb = StringBuilder(raw.rows * raw.cols * 60 + 128)
-        sb.appendLine("lon,lat,elevation_or_value,lrm,msrm,svf,openness_deg,sink_depth,tpi,slope_deg")
+        val sb = StringBuilder(raw.rows * raw.cols * 66 + 128)
+        sb.appendLine("lon,lat,elevation_or_value,lrm,msrm,svf,openness_deg,negative_openness_deg,sink_depth,tpi,slope_deg")
         for (r in 0 until raw.rows) {
             for (c in 0 until raw.cols) {
                 val (lat, lon) = TerrainAnalysisEngine.formatCellCoords(raw, r, c)
+                val negOpen = analysis.negativeOpennessGrid?.get(r, c) ?: 90f
                 sb.appendLine(
                     String.format(
                         Locale.US,
-                        "%.7f,%.7f,%.3f,%.3f,%.3f,%.3f,%.1f,%.3f,%.3f,%.2f",
+                        "%.7f,%.7f,%.3f,%.3f,%.3f,%.3f,%.1f,%.1f,%.3f,%.3f,%.2f",
                         lon, lat,
                         raw.get(r, c),
                         analysis.lrmGrid.get(r, c),
                         analysis.msrmGrid.get(r, c),
                         analysis.svfGrid.get(r, c),
                         analysis.opennessGrid.get(r, c),
+                        negOpen,
                         analysis.sinkDepthGrid.get(r, c),
                         analysis.tpiGrid.get(r, c),
                         analysis.slopeGrid.get(r, c)
@@ -211,13 +234,16 @@ object SurveyFormatConverter {
         sb.appendLine("کاندیدهای بررسی میدانی (${candidates.size} مورد):")
         for (c in candidates) {
             val st = if (c.isStable) "پایدار" else "ناپایدار"
+            val r2Suffix = c.linearityR2?.takeIf { it.isFinite() }?.let { String.format(Locale.US, " | R²=%.3f", it) }.orEmpty()
+            val zVal = if (c.robustZScore.isFinite()) c.robustZScore else 0f
             sb.appendLine(
                 String.format(
                     Locale.US,
-                    "  #%d [%s | درجه: %s | %s] (%.5f, %.5f) — بازبینی: %s",
-                    c.numericId, c.hypothesis.shortFa, c.grade.labelFa, st, c.lat, c.lon, c.reviewDecision.labelFa
+                    "  #%d [%s | درجه: %s | اعتماد: %d%% | Z=%.1fσ%s | %s] (%.5f, %.5f) — بازبینی: %s",
+                    c.numericId, c.hypothesis.shortFa, c.grade.labelFa, c.confidenceScore, zVal, r2Suffix, st, c.lat, c.lon, c.reviewDecision.labelFa
                 )
             )
+            if (c.errorSources.isNotEmpty()) sb.appendLine("     منابع خطا: ${c.errorSources.joinToString("؛ ")}")
             if (c.reviewReason.isNotBlank()) sb.appendLine("     دلیل کارشناس: ${c.reviewReason}")
             if (c.alternativeExplanations.isNotEmpty()) sb.appendLine("     توضیح جایگزین: ${c.alternativeExplanations.joinToString("؛ ")}")
         }
@@ -244,9 +270,9 @@ object SurveyFormatConverter {
             for (tok in match.groupValues[1].trim().split(Regex("\\s+"))) {
                 val parts = tok.split(",")
                 if (parts.size >= 2) {
-                    val lon = parts[0].toDoubleOrNull() ?: continue
-                    val lat = parts[1].toDoubleOrNull() ?: continue
-                    val elev = if (parts.size >= 3) parts[2].toDoubleOrNull() ?: 0.0 else 0.0
+                    val lon = parts[0].toDoubleOrNull()?.takeIf { it.isFinite() } ?: continue
+                    val lat = parts[1].toDoubleOrNull()?.takeIf { it.isFinite() } ?: continue
+                    val elev = if (parts.size >= 3) parts[2].toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0 else 0.0
                     xs.add(lon); ys.add(lat); vals.add(elev)
                 }
             }

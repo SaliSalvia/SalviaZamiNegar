@@ -444,13 +444,19 @@ class DemRemoteDataSource {
 
         val apiElevations = fetchOpenMeteoElevations(lats, lons)
         var sumSq = 0.0
+        var validCount = 0
         val n = minOf(apiElevations.size, terrariumVals.size)
-        if (n == 0) throw IOException("No verification samples")
         for (i in 0 until n) {
-            val diff = apiElevations[i] - terrariumVals[i]
-            sumSq += diff * diff
+            val apiVal = apiElevations[i]
+            val localVal = terrariumVals[i]
+            if (apiVal.isFinite() && localVal.isFinite()) {
+                val diff = apiVal - localVal
+                sumSq += diff * diff
+                validCount++
+            }
         }
-        return sqrt(sumSq / n)
+        if (validCount == 0) throw IOException("No finite verification samples")
+        return sqrt(sumSq / validCount)
     }
 
     private fun fetchFromOpenMeteoGrid(

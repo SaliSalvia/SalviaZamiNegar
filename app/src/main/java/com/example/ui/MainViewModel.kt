@@ -56,6 +56,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.roundToInt
 
 enum class AppTab(val labelFa: String) {
     MAP_EXPLORER("نقشه و اسکن"),
@@ -838,7 +839,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     isRunningCloudJob = true,
                     cloudJobProgress = 0.08f,
-                    cloudJobStatusText = "ثبت محدوده در سرور (در صورت خواب بودن Render ممکن است ~۵۰ ثانیه طول بکشد)…"
+                    cloudJobStatusText = "ثبت محدوده در سرور پردازش (در سرورهای آماده به کار ممکن است چند لحظه طول بکشد)…"
                 )
             }
             val areaRes = backendApi.registerArea(
@@ -1246,8 +1247,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun inspectAtFraction(fx: Float, fy: Float) {
         val analysis = _uiState.value.processedAnalysis ?: return
         val raw = analysis.rawGrid
-        val r = (fy.coerceIn(0f, 1f) * (raw.rows - 1)).toInt()
-        val c = (fx.coerceIn(0f, 1f) * (raw.cols - 1)).toInt()
+        val r = (fy.coerceIn(0f, 1f) * (raw.rows - 1)).roundToInt().coerceIn(0, (raw.rows - 1).coerceAtLeast(0))
+        val c = (fx.coerceIn(0f, 1f) * (raw.cols - 1)).roundToInt().coerceIn(0, (raw.cols - 1).coerceAtLeast(0))
         val (lat, lon) = TerrainAnalysisEngine.formatCellCoords(raw, r, c)
         _uiState.update {
             it.copy(
