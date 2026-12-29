@@ -46,9 +46,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.GeoPoint
 import com.example.ui.AppTab
 import com.example.ui.MainViewModel
 import com.example.ui.screens.Analysis2DScreen
+import com.example.ui.screens.BookmarkSaveDialog
+import com.example.ui.screens.BookmarksListSheet
 import com.example.ui.screens.CandidateCardSheet
 import com.example.ui.screens.ExportSheet
 import com.example.ui.screens.MapExplorerScreen
@@ -71,6 +74,7 @@ class MainActivity : ComponentActivity() {
             ZeminNegarTheme {
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
                 val projects by viewModel.projects.collectAsStateWithLifecycle()
+                val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
                 val snackbarHostState = remember { SnackbarHostState() }
 
                 val importLauncher = rememberLauncherForActivityResult(
@@ -209,12 +213,39 @@ class MainActivity : ComponentActivity() {
                         if (state.activeTab == AppTab.MAP_EXPLORER) {
                             MapExplorerScreen(
                                 state = state,
+                                bookmarks = bookmarks,
                                 onMoveCamera = viewModel::updateMapCamera,
+                                onFlyCameraTo = viewModel::flyCameraTo,
+                                onPanByPixels = viewModel::panMapByPixels,
+                                onAdjustZoom = viewModel::adjustMapZoom,
+                                onMapLibreReady = viewModel::onMapLibreReady,
+                                onMapLibreError = viewModel::onMapLibreError,
+                                onRetryMapLibre3D = viewModel::retryMapLibre3D,
+                                onMapLibreCameraChanged = viewModel::onMapLibreCameraChanged,
+                                onToggle3DPitch = viewModel::toggle3DPitch,
+                                onTerrainExaggerationChange = viewModel::setTerrainExaggeration,
+                                onResetNorth = viewModel::resetMapNorth,
                                 onSelectBasemap = viewModel::setMapBasemap,
                                 onSelectScanWidth = viewModel::setMapScanWidth,
                                 onOverlayOpacityChange = viewModel::setMapOverlayOpacity,
                                 onToggleOverlay = viewModel::toggleMapOverlay,
                                 onToggleOsmContext = viewModel::toggleOsmContext,
+                                onSearchQueryChange = viewModel::onMapSearchQueryChange,
+                                onSubmitSearch = viewModel::submitPlaceSearch,
+                                onSelectSearchResult = viewModel::selectSearchResult,
+                                onClearSearch = viewModel::clearMapSearch,
+                                onMapTap = viewModel::onMapTapped,
+                                onMapLongPress = { lat, lon -> viewModel.openSaveBookmarkDialog(GeoPoint(lat, lon)) },
+                                onRetryPointTelemetry = { state.selectedMapPoint?.let { viewModel.inspectMapPoint(it) } },
+                                onDismissPointCard = viewModel::dismissSelectedMapPoint,
+                                onBookmarkSelectedPoint = { state.selectedMapPoint?.let { viewModel.openSaveBookmarkDialog(it) } },
+                                onScanSelectedPoint = viewModel::scanAroundSelectedPoint,
+                                onSelectDrawMode = viewModel::setDrawToolMode,
+                                onUndoPolygonVertex = viewModel::undoPolygonVertex,
+                                onClearPolygonDraft = viewModel::clearPolygonDraft,
+                                onAnalyzePolygon = viewModel::scanPolygonDraft,
+                                onOpenBookmarksSheet = { viewModel.setShowBookmarksSheet(true) },
+                                onBookmarkMarkerClick = viewModel::jumpToBookmark,
                                 onScanCurrentCenter = { viewModel.scanCurrentMapCenter() },
                                 onOpenManualScanSheet = { viewModel.setShowNewScanSheet(true) },
                                 onOpenCandidateCard = viewModel::openCandidateCard,
@@ -275,6 +306,9 @@ class MainActivity : ComponentActivity() {
                     if (state.showNewScanSheet) {
                         NewScanSheet(
                             fetchState = state.scanFetchState,
+                            initialLat = state.mapCenterLat,
+                            initialLon = state.mapCenterLon,
+                            initialWidthMeters = state.mapScanWidthMeters,
                             onDismiss = { viewModel.setShowNewScanSheet(false) },
                             onStartScan = { name, lat, lon, w ->
                                 viewModel.startOnlineDemScan(name, lat, lon, w, AppTab.MAP_EXPLORER)
@@ -334,6 +368,27 @@ class MainActivity : ComponentActivity() {
                             onTestConnection = viewModel::testExternalServer,
                             onSaveConfig = viewModel::saveExternalServerConfig,
                             onDisconnect = viewModel::disconnectExternalServer
+                        )
+                    }
+
+                    if (state.showBookmarksSheet) {
+                        BookmarksListSheet(
+                            bookmarks = bookmarks,
+                            onDismiss = { viewModel.setShowBookmarksSheet(false) },
+                            onJumpTo = viewModel::jumpToBookmark,
+                            onScanBookmark = viewModel::scanBookmark,
+                            onDelete = viewModel::deleteBookmark
+                        )
+                    }
+
+                    state.pendingBookmarkPoint?.let { pendingPt ->
+                        val samePt = state.selectedMapPoint == pendingPt
+                        BookmarkSaveDialog(
+                            point = pendingPt,
+                            elevationMeters = if (samePt) state.selectedPointTelemetry?.elevationMeters else null,
+                            slopeDeg = if (samePt) state.selectedPointTelemetry?.slopeDeg else null,
+                            onDismiss = viewModel::dismissSaveBookmarkDialog,
+                            onSave = viewModel::saveBookmark
                         )
                     }
                 }

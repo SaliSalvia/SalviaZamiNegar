@@ -248,7 +248,13 @@ object CandidateFusionEngine {
             )
         }
 
-        return candidates.sortedWith(
+        val filtered = if (survey.polygonMask.size >= 3) {
+            candidates.filter { GeoPolygonUtils.isPointInPolygon(it.lat, it.lon, survey.polygonMask) }
+        } else {
+            candidates
+        }
+
+        return filtered.sortedWith(
             compareBy<ScreeningCandidate> {
                 when (it.grade) {
                     EvidenceGrade.STRONG -> 0

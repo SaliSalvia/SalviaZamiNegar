@@ -31,6 +31,7 @@ enum class ColormapKind(val labelFa: String) {
 
 enum class MapBasemap(val labelFa: String) {
     SATELLITE("ماهواره‌ای"),
+    HYBRID("ترکیبی"),
     TOPOGRAPHIC("توپوگرافی")
 }
 
@@ -285,7 +286,8 @@ data class LoadedSurvey(
     val fieldPoints3D: List<FieldPoint3D> = emptyList(),
     val osmFeatures: List<OsmContextFeature> = emptyList(),
     val weatherContext: WeatherSoilContext? = null,
-    val remoteLayers: Map<String, RemoteRasterLayer> = emptyMap()
+    val remoteLayers: Map<String, RemoteRasterLayer> = emptyMap(),
+    val polygonMask: List<GeoPoint> = emptyList()
 )
 
 data class ScientificMethodInfo(
@@ -298,3 +300,53 @@ data class ScientificMethodInfo(
     val summaryFa: String,
     val limitationFa: String
 )
+
+data class GeoPoint(
+    val lat: Double,
+    val lon: Double
+)
+
+enum class BookmarkCategory(val labelFa: String, val colorHex: Long) {
+    HISTORIC("محوطه تاریخی", 0xFFF09641L),
+    CANDIDATE("کاندید بررسی", 0xFF2AE8A8L),
+    ACCESS("نقطه دسترسی", 0xFF00CEFFL),
+    OTHER("سایر", 0xFFFFC94AL)
+}
+
+data class BookmarkedPoint(
+    val id: Long,
+    val name: String,
+    val note: String,
+    val category: BookmarkCategory,
+    val lat: Double,
+    val lon: Double,
+    val zoom: Double,
+    val pitch: Double,
+    val elevationMeters: Float?,
+    val slopeDeg: Float?,
+    val createdAt: Long
+)
+
+data class PlaceSearchResult(
+    val displayName: String,
+    val shortName: String,
+    val lat: Double,
+    val lon: Double,
+    val typeLabel: String
+)
+
+data class PointTelemetry(
+    val lat: Double,
+    val lon: Double,
+    val elevationMeters: Float,
+    val slopeDeg: Float,
+    val aspectDeg: Float,
+    val aspectLabelFa: String,
+    val sourceLabel: String
+)
+
+enum class DrawToolMode(val labelFa: String) {
+    NONE("عادی"),
+    BOX("کادر مربعی"),
+    POLYGON("چندضلعی آزاد")
+}

@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="fa">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+  <title>ZeminNegar 3D Terrain Map</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #050a11;
+      touch-action: none;
+      -webkit-user-select: none;
+      user-select: none;
+      font-family: sans-serif;
+    }
+    #map {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    .maplibregl-ctrl-attrib {
+      font-size: 9px !important;
+      background: rgba(5, 10, 17, 0.55) !important;
+      color: rgba(162, 186, 210, 0.85) !important;
+      border-radius: 6px 0 0 0;
+      padding: 1px 6px !important;
+    }
+    .maplibregl-ctrl-attrib a {
+      color: rgba(0, 206, 255, 0.85) !important;
+    }
+    .zn-cand-marker {
+      position: relative;
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: rgba(6, 12, 20, 0.92);
+      border: 2.5px solid #2ae8a8;
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 11px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 0 12px rgba(0, 0, 0, 0.65);
+      cursor: pointer;
+    }
+    .zn-cand-marker::after {
+      content: '';
+      position: absolute;
+      inset: -6px;
+      border-radius: 50%;
+      border: 2px solid currentColor;
+      opacity: 0.45;
+      animation: znPulse 1.9s ease-out infinite;
+      pointer-events: none;
+    }
+    @keyframes znPulse {
+      0% { transform: scale(0.8); opacity: 0.65; }
+      100% { transform: scale(1.65); opacity: 0; }
+    }
+    .zn-bm-marker {
+      width: 24px;
+      height: 24px;
+      border-radius: 50% 50% 50% 4px;
+      transform: rotate(-45deg);
+      border: 2px solid #ffffff;
+      box-shadow: 0 3px 10px rgba(0,0,0,0.65);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .zn-bm-marker span {
+      transform: rotate(45deg);
+      font-size: 11px;
+      color: #050a11;
+      font-weight: 900;
+      line-height: 1;
+    }
+    .zn-selected-pin {
+      position: relative;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: rgba(0, 206, 255, 0.22);
+      border: 2.5px solid #00ceff;
+      box-shadow: 0 0 14px rgba(0, 206, 255, 0.75);
+      pointer-events: none;
+    }
+    .zn-selected-pin::before {
+      content: '';
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 6px;
+      height: 6px;
+      transform: translate(-50%, -50%);
+      border-radius: 50%;
+      background: #ffc478;
+    }
+    .zn-vertex-dot {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: #0b131e;
+      border: 2.5px solid #ffc478;
+      color: #ffc478;
+      font-size: 10px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.7);
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <script>
+    (function () {
+      const bridge = window.ZeminBridge || {
+        onMapReady: function () {},
+        onMapError: function () {},
+        onMapTap: function () {},
+        onMapLongPress: function () {},
+        onCameraChanged: function () {},
+        onCandidateClick: function () {},
+        onBookmarkClick: function () {}
+      };
+
+      const CSS_CDNS = [
+        'https://unpkg.com/maplibre-gl@5.1.0/dist/maplibre-gl.css',
+        'https://cdn.jsdelivr.net/npm/maplibre-gl@5.1.0/dist/maplibre-gl.css'
+      ];
+      const JS_CDNS = [
+        'https://unpkg.com/maplibre-gl@5.1.0/dist/maplibre-gl.js',
+        'https://cdn.jsdelivr.net/npm/maplibre-gl@5.1.0/dist/maplibre-gl.js'
+      ];
+
+      function loadCss(urls, i) {
+        if (i >= urls.length) return;
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = urls[i];
+        link.onerror = function () { loadCss(urls, i + 1); };
+        document.head.appendChild(link);
+      }
+
+      function loadJs(urls, i, onOk, onFail) {
+        if (i >= urls.length) { onFail('CDN load failed'); return; }
+        const s = document.createElement('script');
+        s.src = urls[i];
+        s.async = true;
+        s.onload = function () {
+          if (window.maplibregl) onOk();
+          else loadJs(urls, i + 1, onOk, onFail);
+        };
+        s.onerror = function () { loadJs(urls, i + 1, onOk, onFail); };
+        document.head.appendChild(s);
+      }
+
+      let map = null;
+      let mapReady = false;
+      let currentTerrainEnabled = true;
+      let currentExaggeration = 1.55;
+      let currentBasemap = 'HYBRID';
+      let selectedMarker = null;
+      let candidateMarkers = [];
+      let bookmarkMarkers = [];
+      let vertexMarkers = [];
+      let pendingCalls = [];
+      let cameraTimer = null;
+      let lastPointerClickTime = 0;
+
+      function emptyFc() {
+        return { type: 'FeatureCollection', features: [] };
+      }
+
+      function applyBasemapVisibility(mode) {
+        currentBasemap = mode;
+        if (!mapReady) return;
+        const showSat = mode === 'SATELLITE' || mode === 'HYBRID';
+        const showLabels = mode === 'HYBRID';
+        const showTopo = mode === 'TOPOGRAPHIC';
+        if (map.getLayer('esri-sat-layer')) {
+          map.setLayoutProperty('esri-sat-layer', 'visibility', showSat ? 'visible' : 'none');
+        }
+        if (map.getLayer('esri-labels-layer')) {
+          map.setLayoutProperty('esri-labels-layer', 'visibility', showLabels ? 'visible' : 'none');
+        }
+        if (map.getLayer('opentopo-layer')) {
+          map.setLayoutProperty('opentopo-layer', 'visibility', showTopo ? 'visible' : 'none');
+        }
+      }
+
+      function emitCamera() {
+        if (!map) return;
+        const c = map.getCenter();
+        bridge.onCameraChanged(c.lat, c.lng, map.getZoom(), map.getPitch(), map.getBearing());
+      }
+
+      function initMap() {
+        try {
+          map = new maplibregl.Map({
+            container: 'map',
+            center: [52.8916, 29.9352],
+            zoom: 14.5,
+            pitch: 52,
+            bearing: 0,
+            maxPitch: 85,
+            minZoom: 2,
+            maxZoom: 19,
+            attributionControl: { compact: true },
+            style: {
+              version: 8,
+              sources: {
+                'esri-sat': {
+                  type: 'raster',
+                  tiles: [
+                    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
+                  ],
+                  tileSize: 256,
+                  maxzoom: 19,
+                  attribution: 'Esri'
+                },
+                'esri-labels': {
+                  type: 'raster',
+                  tiles: [
+                    'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'
+                  ],
+                  tileSize: 256,
+                  maxzoom: 19
+                },
+                'opentopo': {
+                  type: 'raster',
+                  tiles: [
+                    'https://tile.opentopomap.org/{z}/{x}/{y}.png'
+                  ],
+                  tileSize: 256,
+                  maxzoom: 17,
+                  attribution: 'OpenTopoMap'
+                },
+                'terrarium-dem': {
+                  type: 'raster-dem',
+                  tiles: [
+                    'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'
+                  ],
+                  tileSize: 256,
+                  maxzoom: 15,
+                  encoding: 'terrarium',
+                  attribution: 'AWS Terrarium'
+                },
+                'survey-outline': { type: 'geojson', data: emptyFc() },
+                'draw-poly': { type: 'geojson', data: emptyFc() },
+                'draw-line': { type: 'geojson', data: emptyFc() },
+                'qanat-chains': { type: 'geojson', data: emptyFc() },
+                'osm-features': { type: 'geojson', data: emptyFc() }
+              },
+              layers: [
+                { id: 'bg', type: 'background', paint: { 'background-color': '#050a11' } },
+                { id: 'esri-sat-layer', type: 'raster', source: 'esri-sat', minzoom: 0, maxzoom: 22 },
+                { id: 'opentopo-layer', type: 'raster', source: 'opentopo', minzoom: 0, maxzoom: 22, layout: { visibility: 'none' } },
+                {
+                  id: 'terrain-hillshade',
+                  type: 'hillshade',
+                  source: 'terrarium-dem',
+                  paint: {
+                    'hillshade-exaggeration': 0.28,
+                    'hillshade-shadow-color': '#02060d',
+                    'hillshade-highlight-color': '#fff3e0'
+                  }
+                },
+                { id: 'esri-labels-layer', type: 'raster', source: 'esri-labels', minzoom: 0, maxzoom: 22 },
+                {
+                  id: 'survey-outline-line',
+                  type: 'line',
+                  source: 'survey-outline',
+                  paint: { 'line-color': '#00ceff', 'line-width': 2.2, 'line-opacity': 0.88 }
+                },
+                {
+                  id: 'qanat-chains-bg',
+                  type: 'line',
+                  source: 'qanat-chains',
+                  paint: { 'line-color': 'rgba(0,0,0,0.65)', 'line-width': 5.5, 'line-dasharray': [2, 1.5] }
+                },
+                {
+                  id: 'qanat-chains-line',
+                  type: 'line',
+                  source: 'qanat-chains',
+                  paint: { 'line-color': '#ffc478', 'line-width': 3.0, 'line-dasharray': [2, 1.5] }
+                },
+                {
+                  id: 'osm-features-circle',
+                  type: 'circle',
+                  source: 'osm-features',
+                  paint: {
+                    'circle-radius': 4.5,
+                    'circle-color': ['get', 'color'],
+                    'circle-opacity': 0.88,
+                    'circle-stroke-width': 1,
+                    'circle-stroke-color': '#050a11'
+                  }
+                },
+                {
+                  id: 'draw-poly-fill',
+                  type: 'fill',
+                  source: 'draw-poly',
+                  paint: { 'fill-color': '#f09641', 'fill-opacity': 0.22 }
+                },
+                {
+                  id: 'draw-poly-outline',
+                  type: 'line',
+                  source: 'draw-line',
+                  paint: { 'line-color': '#ffc478', 'line-width': 2.8, 'line-dasharray': [2, 1.2] }
+                }
+              ],
+              sky: {
+                'sky-color': '#061224',
+                'sky-horizon-blend': 0.35,
+                'horizon-color': '#183452',
+                'horizon-fog-blend': 0.5,
+                'fog-color': '#0b1829',
+                'fog-ground-blend': 0.35
+              },
+              terrain: {
+                source: 'terrarium-dem',
+                exaggeration: currentExaggeration
+              }
+            }
+          });
+
+          map.on('load', function () {
+            mapReady = true;
+            applyBasemapVisibility(currentBasemap);
+            if (!currentTerrainEnabled) map.setTerrain(null);
+            for (let i = 0; i < pendingCalls.length; i++) {
+              try { pendingCalls[i](); } catch (e) {}
+            }
+            pendingCalls = [];
+            emitCamera();
+            bridge.onMapReady();
+          });
+
+          map.on('error', function (ev) {
+            // Ignore transient individual tile errors so map stays active
+            if (!mapReady && ev && ev.error && String(ev.error).toLowerCase().indexOf('webgl') >= 0) {
+              bridge.onMapError('WebGL unavailable');
+            }
+          });
+
+          map.on('move', function () {
+            if (cameraTimer) return;
+            cameraTimer = setTimeout(function () {
+              cameraTimer = null;
+              emitCamera();
+            }, 85);
+          });
+
+          map.on('moveend', function () {
+            if (cameraTimer) { clearTimeout(cameraTimer); cameraTimer = null; }
+            emitCamera();
+          });
+
+          map.on('click', function (e) {
+            // Ignore clicks that originated directly on custom DOM markers
+            if (e.originalEvent && e.originalEvent.target && e.originalEvent.target.closest('.zn-cand-marker, .zn-bm-marker')) {
+              return;
+            }
+            if (Date.now() - lastPointerClickTime < 450) return;
+            bridge.onMapTap(e.lngLat.lat, e.lngLat.lng);
+          });
+
+          // Long-press detection (touch hold >= 550ms without panning)
+          let lpTimer = null;
+          let lpStart = null;
+          const container = map.getContainer();
+          container.addEventListener('touchstart', function (ev) {
+            if (ev.touches.length !== 1) {
+              if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+              return;
+            }
+            const t = ev.touches[0];
+            lpStart = { x: t.clientX, y: t.clientY };
+            lpTimer = setTimeout(function () {
+              lpTimer = null;
+              if (!map) return;
+              const rect = container.getBoundingClientRect();
+              const pt = map.unproject([t.clientX - rect.left, t.clientY - rect.top]);
+              lastPointerClickTime = Date.now();
+              bridge.onMapLongPress(pt.lat, pt.lng);
+            }, 560);
+          }, { passive: true });
+          container.addEventListener('touchmove', function (ev) {
+            if (!lpTimer || !lpStart || ev.touches.length !== 1) {
+              if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+              return;
+            }
+            const t = ev.touches[0];
+            if (Math.hypot(t.clientX - lpStart.x, t.clientY - lpStart.y) > 12) {
+              clearTimeout(lpTimer);
+              lpTimer = null;
+            }
+          }, { passive: true });
+          container.addEventListener('touchend', function () {
+            if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+          }, { passive: true });
+          container.addEventListener('touchcancel', function () {
+            if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+          }, { passive: true });
+        } catch (err) {
+          bridge.onMapError(String(err && err.message ? err.message : err));
+        }
+      }
+
+      function whenReady(fn) {
+        if (mapReady) {
+          try { fn(); } catch (e) {}
+        } else {
+          pendingCalls.push(fn);
+        }
+      }
+
+      function clearMarkers(list) {
+        for (let i = 0; i < list.length; i++) list[i].remove();
+        list.length = 0;
+      }
+
+      window.ZeminMap = {
+        flyTo: function (lat, lon, zoom, pitch, bearing) {
+          whenReady(function () {
+            const opts = { center: [lon, lat], duration: 850, essential: true };
+            if (typeof zoom === 'number' && !isNaN(zoom)) opts.zoom = zoom;
+            if (typeof pitch === 'number' && !isNaN(pitch)) opts.pitch = pitch;
+            if (typeof bearing === 'number' && !isNaN(bearing)) opts.bearing = bearing;
+            map.flyTo(opts);
+          });
+        },
+        setBasemap: function (mode) {
+          whenReady(function () { applyBasemapVisibility(mode); });
+        },
+        setTerrain: function (enabled, exaggeration) {
+          currentTerrainEnabled = !!enabled;
+          if (typeof exaggeration === 'number' && exaggeration > 0) currentExaggeration = exaggeration;
+          whenReady(function () {
+            if (currentTerrainEnabled) {
+              map.setTerrain({ source: 'terrarium-dem', exaggeration: currentExaggeration });
+            } else {
+              map.setTerrain(null);
+            }
+          });
+        },
+        setPitch: function (pitch) {
+          whenReady(function () {
+            map.easeTo({ pitch: pitch, duration: 500 });
+          });
+        },
+        resetNorth: function () {
+          whenReady(function () {
+            map.easeTo({ bearing: 0, duration: 450 });
+          });
+        },
+        zoomBy: function (delta) {
+          whenReady(function () {
+            map.easeTo({ zoom: map.getZoom() + delta, duration: 280 });
+          });
+        },
+        setRasterOverlay: function (dataUrl, minLat, maxLat, minLon, maxLon, opacity, visible) {
+          whenReady(function () {
+            const layerId = 'scientific-overlay-layer';
+            const srcId = 'scientific-overlay-src';
+            if (!visible || !dataUrl) {
+              if (map.getLayer(layerId)) map.setLayoutProperty(layerId, 'visibility', 'none');
+              return;
+            }
+            const coords = [
+              [minLon, maxLat],
+              [maxLon, maxLat],
+              [maxLon, minLat],
+              [minLon, minLat]
+            ];
+            const existing = map.getSource(srcId);
+            if (existing) {
+              existing.updateImage({ url: dataUrl, coordinates: coords });
+            } else {
+              map.addSource(srcId, { type: 'image', url: dataUrl, coordinates: coords });
+              map.addLayer({
+                id: layerId,
+                type: 'raster',
+                source: srcId,
+                paint: { 'raster-opacity': opacity, 'raster-fade-duration': 150 }
+              }, 'survey-outline-line');
+            }
+            if (map.getLayer(layerId)) {
+              map.setLayoutProperty(layerId, 'visibility', 'visible');
+              map.setPaintProperty(layerId, 'raster-opacity', opacity);
+            }
+          });
+        },
+        setSurveyOutline: function (coordsJson, visible) {
+          whenReady(function () {
+            const src = map.getSource('survey-outline');
+            if (!src) return;
+            if (!visible) { src.setData(emptyFc()); return; }
+            const ring = JSON.parse(coordsJson || '[]');
+            if (ring.length < 2) { src.setData(emptyFc()); return; }
+            src.setData({
+              type: 'FeatureCollection',
+              features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: ring }, properties: {} }]
+            });
+          });
+        },
+        setPolygonPoints: function (coordsJson, isClosed) {
+          whenReady(function () {
+            const pts = JSON.parse(coordsJson || '[]');
+            clearMarkers(vertexMarkers);
+            const polySrc = map.getSource('draw-poly');
+            const lineSrc = map.getSource('draw-line');
+            if (pts.length === 0) {
+              if (polySrc) polySrc.setData(emptyFc());
+              if (lineSrc) lineSrc.setData(emptyFc());
+              return;
+            }
+            pts.forEach(function (ll, idx) {
+              const el = document.createElement('div');
+              el.className = 'zn-vertex-dot';
+              el.textContent = String(idx + 1);
+              vertexMarkers.push(new maplibregl.Marker({ element: el }).setLngLat(ll).addTo(map));
+            });
+            const lineCoords = isClosed && pts.length >= 3 ? pts.concat([pts[0]]) : pts;
+            if (lineSrc) {
+              lineSrc.setData({
+                type: 'FeatureCollection',
+                features: lineCoords.length >= 2 ? [{ type: 'Feature', geometry: { type: 'LineString', coordinates: lineCoords }, properties: {} }] : []
+              });
+            }
+            if (polySrc) {
+              polySrc.setData({
+                type: 'FeatureCollection',
+                features: pts.length >= 3 ? [{ type: 'Feature', geometry: { type: 'Polygon', coordinates: [pts.concat([pts[0]])] }, properties: {} }] : []
+              });
+            }
+          });
+        },
+        setSelectedPoint: function (lat, lon, visible) {
+          whenReady(function () {
+            if (!visible) {
+              if (selectedMarker) { selectedMarker.remove(); selectedMarker = null; }
+              return;
+            }
+            if (!selectedMarker) {
+              const el = document.createElement('div');
+              el.className = 'zn-selected-pin';
+              selectedMarker = new maplibregl.Marker({ element: el }).setLngLat([lon, lat]).addTo(map);
+            } else {
+              selectedMarker.setLngLat([lon, lat]);
+            }
+          });
+        },
+        setCandidates: function (json, visible) {
+          whenReady(function () {
+            clearMarkers(candidateMarkers);
+            if (!visible) return;
+            const list = JSON.parse(json || '[]');
+            list.forEach(function (c) {
+              const el = document.createElement('div');
+              el.className = 'zn-cand-marker';
+              el.style.borderColor = c.color;
+              el.style.color = c.color;
+              el.textContent = String(c.id);
+              el.addEventListener('click', function (ev) {
+                ev.stopPropagation();
+                lastPointerClickTime = Date.now();
+                bridge.onCandidateClick(c.key);
+              });
+              candidateMarkers.push(new maplibregl.Marker({ element: el }).setLngLat([c.lon, c.lat]).addTo(map));
+            });
+          });
+        },
+        setQanatChains: function (json, visible) {
+          whenReady(function () {
+            const src = map.getSource('qanat-chains');
+            if (!src) return;
+            if (!visible) { src.setData(emptyFc()); return; }
+            const chains = JSON.parse(json || '[]');
+            const features = chains.map(function (pts) {
+              return { type: 'Feature', geometry: { type: 'LineString', coordinates: pts }, properties: {} };
+            });
+            src.setData({ type: 'FeatureCollection', features: features });
+          });
+        },
+        setOsmFeatures: function (json, visible) {
+          whenReady(function () {
+            const src = map.getSource('osm-features');
+            if (!src) return;
+            if (!visible) { src.setData(emptyFc()); return; }
+            const items = JSON.parse(json || '[]');
+            const features = items.map(function (f) {
+              return {
+                type: 'Feature',
+                geometry: { type: 'Point', coordinates: [f.lon, f.lat] },
+                properties: { color: f.color }
+              };
+            });
+            src.setData({ type: 'FeatureCollection', features: features });
+          });
+        },
+        setBookmarks: function (json) {
+          whenReady(function () {
+            clearMarkers(bookmarkMarkers);
+            const list = JSON.parse(json || '[]');
+            list.forEach(function (b) {
+              const el = document.createElement('div');
+              el.className = 'zn-bm-marker';
+              el.style.background = b.color;
+              el.innerHTML = '<span>★</span>';
+              el.addEventListener('click', function (ev) {
+                ev.stopPropagation();
+                lastPointerClickTime = Date.now();
+                bridge.onBookmarkClick(Number(b.id));
+              });
+              bookmarkMarkers.push(new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([b.lon, b.lat]).addTo(map));
+            });
+          });
+        }
+      };
+
+      loadCss(CSS_CDNS, 0);
+      loadJs(JS_CDNS, 0, initMap, function (err) {
+        bridge.onMapError(err);
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -1,5 +1,7 @@
 package com.example.data
 
+import com.example.data.local.BookmarkDao
+import com.example.data.local.BookmarkEntity
 import com.example.data.local.CandidateReviewEntity
 import com.example.data.local.FieldReportEntity
 import com.example.data.local.GridEncoding
@@ -8,11 +10,16 @@ import com.example.data.local.SurveyDao
 import com.example.data.local.SurveyEntity
 import com.example.data.local.toItem
 import com.example.data.local.toLoadedSurvey
+import com.example.data.local.toModel
 import com.example.data.local.toRecord
 import com.example.data.local.toSummary
+import com.example.data.model.BookmarkCategory
+import com.example.data.model.BookmarkedPoint
 import com.example.data.model.FieldReportItem
 import com.example.data.model.GeoBounds
+import com.example.data.model.GeoPoint
 import com.example.data.model.LoadedSurvey
+import com.example.data.model.PointTelemetry
 import com.example.data.model.RemoteRasterLayer
 import com.example.data.model.ReviewDecision
 import com.example.data.model.SurveyMode
@@ -20,6 +27,7 @@ import com.example.data.model.SurveyProjectSummary
 import com.example.data.remote.ContextRemoteDataSource
 import com.example.data.remote.DemRemoteDataSource
 import com.example.domain.CandidateReviewRecord
+import com.example.domain.GeoPolygonUtils
 import com.example.domain.ImportedDataset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -48,12 +56,51 @@ object HeritagePresets {
 class SurveyRepository(
     private val dao: SurveyDao,
     private val reviewDao: ReviewAndReportDao,
+    private val bookmarkDao: BookmarkDao,
     private val demRemote: DemRemoteDataSource,
     private val contextRemote: ContextRemoteDataSource
 ) {
 
     val allProjects: Flow<List<SurveyProjectSummary>> = dao.observeAll().map { list ->
         list.map { it.toSummary() }
+    }
+
+    val allBookmarks: Flow<List<BookmarkedPoint>> = bookmarkDao.observeAll().map { list ->
+        list.map { it.toModel() }
+    }
+
+    suspend fun saveBookmark(
+        name: String,
+        note: String,
+        category: BookmarkCategory,
+        lat: Double,
+        lon: Double,
+        zoom: Double,
+        pitch: Double,
+        elevationMeters: Float?,
+        slopeDeg: Float?
+    ): Long {
+        return bookmarkDao.insert(
+            BookmarkEntity(
+                name = name.trim().ifBlank { "نقطه نشانه‌گذاری‌شده" },
+                note = note.trim(),
+                categoryName = category.name,
+                lat = lat,
+                lon = lon,
+                zoom = zoom,
+                pitch = pitch,
+                elevationMeters = elevationMeters,
+                slopeDeg = slopeDeg
+            )
+        )
+    }
+
+    suspend fun deleteBookmark(id: Long) {
+        bookmarkDao.deleteById(id)
+    }
+
+    suspend fun fetchPointTelemetry(lat: Double, lon: Double): Result<PointTelemetry> {
+        return demRemote.fetchPointTelemetry(lat, lon)
     }
 
     fun observeReviews(surveyId: Long): Flow<Map<String, CandidateReviewRecord>> {
@@ -165,20 +212,31 @@ class SurveyRepository(
         centerLat: Double,
         centerLon: Double,
         areaWidthMeters: Double,
+        boundsOverride: GeoBounds? = null,
+        polygonMask: List<GeoPoint> = emptyList(),
         onProgress: (Float, String) -> Unit
     ): Result<LoadedSurvey> {
-        val fetchResult = demRemote.fetchDemGrid(
-            centerLat = centerLat,
-            centerLon = centerLon,
-            areaWidthMeters = areaWidthMeters,
-            targetGridSize = 64,
-            onProgress = onProgress
-        )
+        val fetchResult = if (boundsOverride != null) {
+            demRemote.fetchDemGridForBounds(
+                bounds = boundsOverride,
+                targetGridSize = 64,
+                onProgress = onProgress
+            )
+        } else {
+            demRemote.fetchDemGrid(
+                centerLat = centerLat,
+                centerLon = centerLon,
+                areaWidthMeters = areaWidthMeters,
+                targetGridSize = 64,
+                onProgress = onProgress
+            )
+        }
         if (fetchResult.isFailure) {
             return Result.failure(fetchResult.exceptionOrNull() ?: IllegalStateException("خطا در دریافت داده ارتفاعی آنلاین."))
         }
         val dem = fetchResult.getOrThrow()
         val g = dem.grid
+        val effectiveWidth = if (boundsOverride != null) GeoPolygonUtils.approxWidthMeters(g.bounds) else areaWidthMeters
 
         onProgress(0.88f, "دریافت لایه زمینه OpenStreetMap برای توضیح جایگزین…")
         val osmFeatures = contextRemote.fetchOsmContext(g.bounds)
@@ -187,13 +245,13 @@ class SurveyRepository(
         val weatherCtx = contextRemote.fetchWeatherSoilContext(g.bounds.centerLat, g.bounds.centerLon)
 
         val entity = SurveyEntity(
-            name = name.ifBlank { String.format(Locale.US, "اسکن DEM (%.4f, %.4f)", centerLat, centerLon) },
+            name = name.ifBlank { String.format(Locale.US, "اسکن DEM (%.4f, %.4f)", g.bounds.centerLat, g.bounds.centerLon) },
             modeName = SurveyMode.SURFACE_DEM.name,
             minLat = g.bounds.minLat,
             maxLat = g.bounds.maxLat,
             minLon = g.bounds.minLon,
             maxLon = g.bounds.maxLon,
-            areaWidthMeters = areaWidthMeters,
+            areaWidthMeters = effectiveWidth,
             sourceLabel = dem.sourceLabel,
             resolutionMeters = dem.resolutionMeters,
             rows = g.rows,
@@ -206,7 +264,8 @@ class SurveyRepository(
             weatherContextJson = GridEncoding.encodeWeatherContext(weatherCtx),
             crossValidationRmse = dem.crossValidationRmse,
             crossValidationNote = dem.crossValidationNote,
-            isSample = false
+            isSample = false,
+            polygonMaskJson = GridEncoding.encodePolygonMask(polygonMask)
         )
         val id = dao.insert(entity)
         val saved = dao.getById(id) ?: entity.copy(id = id)

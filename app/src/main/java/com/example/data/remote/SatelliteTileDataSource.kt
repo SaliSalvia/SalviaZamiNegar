@@ -51,7 +51,7 @@ object SatelliteTileDataSource {
         cache.get(key)?.let { return@withContext it }
 
         val url = when (basemap) {
-            MapBasemap.SATELLITE ->
+            MapBasemap.SATELLITE, MapBasemap.HYBRID ->
                 "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/$z/$clampedY/$wrappedX"
             MapBasemap.TOPOGRAPHIC ->
                 "https://tile.opentopomap.org/$z/$wrappedX/$clampedY.png"

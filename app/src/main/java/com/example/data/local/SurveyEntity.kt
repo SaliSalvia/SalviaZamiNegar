@@ -5,6 +5,7 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.example.data.model.FieldPoint3D
 import com.example.data.model.GeoBounds
+import com.example.data.model.GeoPoint
 import com.example.data.model.LoadedSurvey
 import com.example.data.model.OsmContextFeature
 import com.example.data.model.RemoteRasterLayer
@@ -43,7 +44,8 @@ data class SurveyEntity(
     val crossValidationNote: String = "",
     val isSample: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
-    val notes: String = ""
+    val notes: String = "",
+    val polygonMaskJson: String = ""
 )
 
 object GridEncoding {
@@ -209,6 +211,26 @@ object GridEncoding {
             result
         }.getOrDefault(emptyMap())
     }
+
+    fun encodePolygonMask(points: List<GeoPoint>): String {
+        if (points.size < 3) return ""
+        val arr = JSONArray()
+        for (p in points) {
+            arr.put(JSONArray().put(p.lat).put(p.lon))
+        }
+        return arr.toString()
+    }
+
+    fun decodePolygonMask(encoded: String): List<GeoPoint> {
+        if (encoded.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(encoded)
+            List(arr.length()) { i ->
+                val pair = arr.getJSONArray(i)
+                GeoPoint(lat = pair.getDouble(0), lon = pair.getDouble(1))
+            }
+        }.getOrDefault(emptyList())
+    }
 }
 
 fun SurveyEntity.toSummary(): SurveyProjectSummary {
@@ -254,6 +276,7 @@ fun SurveyEntity.toLoadedSurvey(): LoadedSurvey {
         fieldPoints3D = GridEncoding.decodePoints3D(points3dJson),
         osmFeatures = GridEncoding.decodeOsmFeatures(osmContextJson),
         weatherContext = GridEncoding.decodeWeatherContext(weatherContextJson),
-        remoteLayers = GridEncoding.decodeRemoteLayers(remoteLayersJson)
+        remoteLayers = GridEncoding.decodeRemoteLayers(remoteLayersJson),
+        polygonMask = GridEncoding.decodePolygonMask(polygonMaskJson)
     )
 }

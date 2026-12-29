@@ -67,16 +67,32 @@ import java.util.Locale
 @Composable
 fun NewScanSheet(
     fetchState: ScanFetchState,
+    initialLat: Double = 29.9352,
+    initialLon: Double = 52.8916,
+    initialWidthMeters: Double = 1200.0,
     onDismiss: () -> Unit,
     onStartScan: (name: String, lat: String, lon: String, widthMeters: Double) -> Unit
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var siteName by remember { mutableStateOf("بررسی تخت جمشید") }
-    var latText by remember { mutableStateOf("29.9352") }
-    var lonText by remember { mutableStateOf("52.8916") }
-    var areaWidth by remember { mutableDoubleStateOf(1200.0) }
+    val matchedPreset = remember(initialLat, initialLon) {
+        HeritagePresets.sites.firstOrNull {
+            kotlin.math.abs(it.lat - initialLat) < 0.005 && kotlin.math.abs(it.lon - initialLon) < 0.005
+        }
+    }
+    var siteName by remember(initialLat, initialLon) {
+        mutableStateOf(matchedPreset?.nameFa ?: "محدوده انتخابی نقشه")
+    }
+    var latText by remember(initialLat) {
+        mutableStateOf(String.format(Locale.US, "%.5f", initialLat))
+    }
+    var lonText by remember(initialLon) {
+        mutableStateOf(String.format(Locale.US, "%.5f", initialLon))
+    }
+    var areaWidth by remember(initialWidthMeters) {
+        mutableDoubleStateOf(initialWidthMeters.coerceIn(300.0, 3500.0))
+    }
     var gpsNotice by remember { mutableStateOf<String?>(null) }
 
     fun applyLastKnownGps() {
