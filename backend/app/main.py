@@ -6,7 +6,7 @@ import secrets
 import uuid
 from typing import List, Optional
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, status
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -19,6 +19,12 @@ from .models import (
     FieldReportModel,
     JobModel,
     LayerOutputModel,
+)
+from .services.agentmail_service import (
+    AgentmailConfigurationError,
+    InvalidWebhookPayload,
+    InvalidWebhookSignature,
+    get_agentmail_adapter,
 )
 from .services.insar_service import check_insar_coverage, compute_insar_window
 from .services.sentinel2_service import check_sentinel2_coverage, compute_sentinel2_indices
@@ -98,6 +104,27 @@ def health():
         "service": "zeminegar-backend",
         "insar_configured": bool(settings.INSAR_VELOCITY_TIFF_URL),
         "firebase_storage_cache": bool(settings.FIREBASE_STORAGE_BUCKET),
+    }
+
+
+@app.post("/webhooks/agentmail")
+async def agentmail_inbound_webhook(request: Request):
+    payload = await request.body()
+    try:
+        adapter = get_agentmail_adapter()
+    except AgentmailConfigurationError as exc:
+        raise HTTPException(status_code=503, detail="AgentMail پیکربندی نشده است.") from exc
+    try:
+        result = adapter.handle_webhook_event(payload, dict(request.headers))
+    except InvalidWebhookSignature as exc:
+        raise HTTPException(status_code=401, detail="امضای وبهوک معتبر نیست.") from exc
+    except InvalidWebhookPayload as exc:
+        raise HTTPException(status_code=400, detail="بدنه وبهوک نامعتبر است.") from exc
+    return {
+        "ok": True,
+        "status": result.status,
+        "event_id": result.event_id,
+        "pending_replies": len(adapter.pending_replies),
     }
 
 
@@ -248,12 +275,15 @@ def _run_processing_job(job_id: str, area_id: str, requested_layers: List[str]):
         db.commit()
     except Exception as exc:
         db.rollback()
-        job = db.query(JobModel).filter(JobModel.id == job_id).first()
-        if job:
-            job.status = "failed"
-            job.error_text = str(exc)
-            job.message = f"خطا در پردازش: {exc}"
-            db.commit()
+        try:
+            job = db.query(JobModel).filter(JobModel.id == job_id).first()
+            if job:
+                job.status = "failed"
+                job.error_text = str(exc)
+                job.message = f"خطا در پردازش: {exc}"
+                db.commit()
+        except Exception:
+            pass
     finally:
         db.close()
 

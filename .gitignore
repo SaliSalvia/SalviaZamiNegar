@@ -16,6 +16,10 @@
 local.properties
 .env
 debug.keystore
+keystore/
+*.jks
+*.p12
+*.p12.b64
 .android-preview/
 
 # Backend (Python / FastAPI / local SQLite)
