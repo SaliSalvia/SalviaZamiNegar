@@ -30,6 +30,9 @@ import com.example.data.remote.BackendApiClient
 import com.example.data.remote.ContextRemoteDataSource
 import com.example.data.remote.DemRemoteDataSource
 import com.example.data.remote.ExternalServerConfig
+import com.example.data.remote.MapApiConfig
+import com.example.data.remote.MapApiConfigStore
+import com.example.data.remote.MapProvider
 import com.example.data.remote.PlaceSearchDataSource
 import com.example.data.remote.SatelliteTileDataSource
 import com.example.domain.CandidateFusionEngine
@@ -104,6 +107,9 @@ data class MainUiState(
     val terrainExaggeration: Float = 1.55f,
     val mapLibreFailed: Boolean = false,
     val mapLibreReady: Boolean = false,
+    val mapEngineError: String? = null,
+    val mapApiConfig: MapApiConfig = MapApiConfig(),
+    val showMapApiSheet: Boolean = false,
     val cameraCommand: CameraCommand? = null,
     val searchQuery: String = "",
     val searchResults: List<PlaceSearchResult> = emptyList(),
@@ -154,6 +160,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = AppDatabase.getInstance(application)
     private val backendApi = BackendApiClient(application)
+    private val mapApiStore = MapApiConfigStore(application)
     private val placeSearch = PlaceSearchDataSource()
     private val repository: SurveyRepository = SurveyRepository(
         dao = db.surveyDao(),
@@ -177,7 +184,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             initialValue = emptyList()
         )
 
-    private val _uiState = MutableStateFlow(MainUiState(serverConfig = backendApi.loadConfig()))
+    private val _uiState = MutableStateFlow(
+        MainUiState(
+            serverConfig = backendApi.loadConfig(),
+            mapApiConfig = mapApiStore.load()
+        )
+    )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     private var reviewObserverJob: Job? = null
@@ -270,18 +282,75 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onMapLibreReady() {
-        _uiState.update { it.copy(mapLibreReady = true, mapLibreFailed = false) }
+        _uiState.update { it.copy(mapLibreReady = true, mapLibreFailed = false, mapEngineError = null) }
     }
 
     fun onMapLibreError(reason: String) {
-        _uiState.update { it.copy(mapLibreFailed = true, mapLibreReady = false) }
+        _uiState.update {
+            it.copy(
+                mapLibreFailed = true,
+                mapLibreReady = false,
+                mapEngineError = reason.take(180)
+            )
+        }
     }
 
     fun retryMapLibre3D() {
-        _uiState.update { it.copy(mapLibreFailed = false, mapLibreReady = false) }
+        _uiState.update { it.copy(mapLibreFailed = false, mapLibreReady = false, mapEngineError = null) }
+    }
+
+    fun setShowMapApiSheet(show: Boolean) {
+        _uiState.update { it.copy(showMapApiSheet = show) }
+    }
+
+    fun saveMapApiConfig(provider: MapProvider, apiKey: String) {
+        val saved = mapApiStore.save(provider, apiKey)
+        _uiState.update {
+            it.copy(
+                mapApiConfig = saved,
+                showMapApiSheet = false,
+                mapLibreFailed = false,
+                mapLibreReady = false,
+                mapEngineError = null,
+                userMessage = if (saved.useGoogleMaps) {
+                    "Google Maps با کلید شما فعال شد."
+                } else {
+                    "نقشه رایگان (MapLibre 3D) فعال شد."
+                }
+            )
+        }
+    }
+
+    fun clearGoogleMapsApiKey() {
+        val saved = mapApiStore.clearGoogleKey()
+        _uiState.update {
+            it.copy(
+                mapApiConfig = saved,
+                showMapApiSheet = false,
+                mapLibreFailed = false,
+                mapLibreReady = false,
+                mapEngineError = null,
+                userMessage = "کلید Google Maps حذف شد؛ نقشه رایگان فعال است."
+            )
+        }
+    }
+
+    fun switchToFreeMap() {
+        val currentKey = _uiState.value.mapApiConfig.googleMapsApiKey
+        val saved = mapApiStore.save(MapProvider.FREE_MAPLIBRE, currentKey)
+        _uiState.update {
+            it.copy(
+                mapApiConfig = saved,
+                mapLibreFailed = false,
+                mapLibreReady = false,
+                mapEngineError = null,
+                userMessage = "بازگشت به نقشه رایگان انجام شد."
+            )
+        }
     }
 
     fun onMapLibreCameraChanged(lat: Double, lon: Double, zoom: Double, pitch: Double, bearing: Double) {
+        if (!lat.isFinite() || !lon.isFinite() || !zoom.isFinite() || !pitch.isFinite() || !bearing.isFinite()) return
         _uiState.update {
             it.copy(
                 mapCenterLat = lat.coerceIn(-80.0, 80.0),

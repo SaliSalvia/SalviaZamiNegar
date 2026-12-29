@@ -51,10 +51,16 @@ class PlaceSearchDataSource {
 
         runCatching {
             client.newCall(req).execute().use { resp ->
+                if (resp.code == 429) {
+                    throw IOException("محدودیت موقت سرویس جست‌وجو؛ لطفاً چند لحظه بعد دوباره تلاش کنید.")
+                }
                 if (!resp.isSuccessful) {
                     throw IOException("خطا در جست‌وجو (HTTP ${resp.code})")
                 }
-                val body = resp.body?.string().orEmpty()
+                val body = resp.body?.string().orEmpty().trim()
+                if (!body.startsWith("[")) {
+                    throw IOException("پاسخ نامعتبر از سرویس جست‌وجو؛ لطفاً دوباره تلاش کنید یا مختصات وارد نمایید.")
+                }
                 val arr = JSONArray(body)
                 val out = ArrayList<PlaceSearchResult>(arr.length())
                 for (i in 0 until arr.length()) {

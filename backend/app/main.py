@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .db import Base, SessionLocal, get_db, engine
+from .db import Base, SessionLocal, engine, get_db, get_db_backend_name
 from .models import (
     AreaModel,
     CandidateReviewModel,
@@ -102,6 +102,10 @@ def health():
     return {
         "status": "ok",
         "service": "zeminegar-backend",
+        "db_backend": get_db_backend_name(),
+        "s2_grid_size": settings.S2_GRID_SIZE,
+        "insar_grid_size": settings.INSAR_GRID_SIZE,
+        "max_aoi_width_meters": int(settings.MAX_AOI_WIDTH_METERS),
         "insar_configured": bool(settings.INSAR_VELOCITY_TIFF_URL),
         "firebase_storage_cache": bool(settings.FIREBASE_STORAGE_BUCKET),
     }
@@ -199,7 +203,7 @@ def _run_processing_job(job_id: str, area_id: str, requested_layers: List[str]):
                 area.max_lat,
                 area.min_lon,
                 area.max_lon,
-                grid_size=min(settings.TARGET_GRID_SIZE, 48),
+                grid_size=settings.S2_GRID_SIZE,
             )
             notes.append(s2_msg)
             for layer in s2_layers:
@@ -238,7 +242,7 @@ def _run_processing_job(job_id: str, area_id: str, requested_layers: List[str]):
                 area.max_lat,
                 area.min_lon,
                 area.max_lon,
-                grid_size=32,
+                grid_size=settings.INSAR_GRID_SIZE,
             )
             if insar is not None:
                 storage_uri = upload_layer_json_if_configured(

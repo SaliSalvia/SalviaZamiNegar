@@ -121,7 +121,10 @@ data class AnomalyMarker(
     val deviation: Float,
     val rawValue: Float,
     val sinkDepth: Float = 0f,
-    val isStable: Boolean = true
+    val isStable: Boolean = true,
+    val robustZScore: Float = 0f,
+    val msrmAgreement: Float = 0f,
+    val nearEdge: Boolean = false
 )
 
 data class QanatChain(
@@ -129,7 +132,11 @@ data class QanatChain(
     val nodeIds: List<Int>,
     val points: List<Pair<Double, Double>>,
     val azimuthDeg: Float,
-    val meanSpacingMeters: Float
+    val meanSpacingMeters: Float,
+    val linearityR2: Float = 1f,
+    val perpRmsMeters: Float = 0f,
+    val spacingCv: Float = 0f,
+    val hasInferredGap: Boolean = false
 )
 
 data class OsmContextFeature(
@@ -178,7 +185,11 @@ data class ScreeningCandidate(
     val uncertaintyNote: String,
     val reviewDecision: ReviewDecision = ReviewDecision.PENDING,
     val reviewReason: String = "",
-    val reviewedAt: Long? = null
+    val reviewedAt: Long? = null,
+    val confidenceScore: Int = 50,
+    val robustZScore: Float = 0f,
+    val linearityR2: Float? = null,
+    val errorSources: List<String> = emptyList()
 )
 
 data class FieldReportItem(
@@ -230,7 +241,10 @@ data class ProcessedAnalysis(
     val reliefMeters: Float,
     val cellWidthMeters: Float,
     val cellHeightMeters: Float,
-    val filterRadiusCells: Int
+    val filterRadiusCells: Int,
+    val negativeOpennessGrid: ScalarGrid? = null,
+    val lrmMadSigma: Float = 0f,
+    val filterRadiusMeters: Float = 0f
 )
 
 data class FieldPoint3D(

@@ -106,7 +106,10 @@ private fun RadarMetricsCard(analysis: ProcessedAnalysis, crossValidationRmse: D
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.padding(14.dp)
+            modifier = Modifier
+                .glassSheen(accentGlow = CyanSecondary.copy(alpha = 0.08f))
+                .reticleCorners(color = CyanSecondary.copy(alpha = 0.35f), cornerLength = 8.dp)
+                .padding(14.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -278,7 +281,13 @@ private fun ElevationHistogramCard(analysis: ProcessedAnalysis) {
             ) {
                 Text("توزیع آماری ارتفاع / مقدار", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
                 LtrMonoText(
-                    String.format(Locale.US, "σ=%.2f %s", analysis.stdDev, analysis.rawGrid.unit),
+                    String.format(
+                        Locale.US,
+                        "σ=%.2f · MAD=%.2f %s",
+                        analysis.stdDev,
+                        analysis.lrmMadSigma,
+                        analysis.rawGrid.unit
+                    ),
                     color = CyanSecondary
                 )
             }
@@ -288,6 +297,8 @@ private fun ElevationHistogramCard(analysis: ProcessedAnalysis) {
                     .height(120.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color(0xFF060C14))
+                    .microGridBackdrop(stepDp = 18.dp)
+                    .reticleCorners(color = CyanSecondary.copy(alpha = 0.42f), cornerLength = 7.dp)
             ) {
                 val padX = 12f
                 val padY = 12f
@@ -368,7 +379,10 @@ private fun AnomalyBarCard(analysis: ProcessedAnalysis) {
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(14.dp)
+            modifier = Modifier
+                .glassSheen(secondaryGlow = CopperPrimary.copy(alpha = 0.06f))
+                .reticleCorners(color = CopperPrimaryBright.copy(alpha = 0.35f), cornerLength = 8.dp)
+                .padding(14.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

@@ -53,6 +53,12 @@ interface ReviewAndReportDao {
 
     @Query("UPDATE field_reports SET syncedToServer = 1 WHERE id = :id")
     suspend fun markReportSynced(id: Long)
+
+    @Query("DELETE FROM candidate_reviews WHERE surveyId = :surveyId")
+    suspend fun deleteReviewsForSurvey(surveyId: Long)
+
+    @Query("DELETE FROM field_reports WHERE surveyId = :surveyId")
+    suspend fun deleteReportsForSurvey(surveyId: Long)
 }
 
 fun CandidateReviewEntity.toRecord(): CandidateReviewRecord {

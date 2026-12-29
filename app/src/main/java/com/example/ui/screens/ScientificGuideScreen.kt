@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.ScientificMethodInfo
 import com.example.domain.ScientificCatalog
 import com.example.ui.components.LtrMonoText
+import com.example.ui.components.glassSheen
+import com.example.ui.components.reticleCorners
 import com.example.ui.components.topographicBackdrop
 import com.example.ui.theme.AmberCaution
 import com.example.ui.theme.AmberContainer
@@ -92,6 +94,8 @@ fun ScientificGuideScreen(modifier: Modifier = Modifier) {
                             lineColor = CyanSecondary.copy(alpha = 0.06f),
                             glowColor = CopperPrimaryBright.copy(alpha = 0.09f)
                         )
+                        .glassSheen(accentGlow = CyanSecondary.copy(alpha = 0.08f))
+                        .reticleCorners(color = CopperPrimaryBright.copy(alpha = 0.42f), cornerLength = 11.dp)
                         .padding(16.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

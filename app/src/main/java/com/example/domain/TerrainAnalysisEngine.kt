@@ -41,65 +41,99 @@ object TerrainAnalysisEngine {
         val cellHeightMeters = (totalHeightMeters / (rows - 1).coerceAtLeast(1)).toFloat().coerceAtLeast(0.5f)
         val cellWidthMeters = (totalWidthMeters / (cols - 1).coerceAtLeast(1)).toFloat().coerceAtLeast(0.5f)
 
-        // Basic stats
+        val meanCellMeters = ((cellWidthMeters + cellHeightMeters) * 0.5f).coerceAtLeast(0.5f)
+        val filterRadiusMeters = radius * meanCellMeters
+
+        // Guard basic stats against non-finite values
         var sum = 0.0
-        for (v in rawGrid.values) sum += v
-        val mean = (sum / rawGrid.values.size.coerceAtLeast(1)).toFloat()
+        var validCount = 0
+        for (v in rawGrid.values) {
+            if (v.isFinite()) {
+                sum += v
+                validCount++
+            }
+        }
+        val mean = (if (validCount > 0) sum / validCount else 0.0).toFloat()
         var varSum = 0.0
         for (v in rawGrid.values) {
-            val d = v - mean
-            varSum += d * d
+            if (v.isFinite()) {
+                val d = v - mean
+                varSum += d * d
+            }
         }
-        val stdDev = sqrt(varSum / rawGrid.values.size.coerceAtLeast(1)).toFloat()
+        val stdDev = sqrt(if (validCount > 0) varSum / validCount else 0.0).toFloat()
 
-        // 1) Local Relief Model (LRM — Hesse 2010)
-        val smoothedMain = separableBoxBlur(rawGrid.values, rows, cols, radius)
+        // 1) Local Relief Model (LRM — Hesse 2010) with odd-reflection boundary padding
+        // so tilted planes incur zero false edge anomalies.
+        val cleanRaw = sanitizeNonFinite(rawGrid.values, mean)
+        val smoothedMain = separableBoxBlur(cleanRaw, rows, cols, radius)
         val lrmVals = FloatArray(rows * cols)
         var lrmMin = Float.POSITIVE_INFINITY
         var lrmMax = Float.NEGATIVE_INFINITY
         var lrmSqSum = 0.0
         for (i in lrmVals.indices) {
-            val diff = rawGrid.values[i] - smoothedMain[i]
+            val diff = cleanRaw[i] - smoothedMain[i]
             lrmVals[i] = diff
             if (diff < lrmMin) lrmMin = diff
             if (diff > lrmMax) lrmMax = diff
             lrmSqSum += diff * diff
         }
         val lrmStd = sqrt(lrmSqSum / lrmVals.size.coerceAtLeast(1)).toFloat()
+        val lrmMadSigma = computeRobustMadSigma(lrmVals)
+        // Use robust MAD so steep cliffs never mask subtle mounds/sinks on adjacent plains.
+        // On ultra-flat synthetic planes (MAD ≈ 0), cap the fallback below cliff-inflated stdDev.
+        val lrmNoiseScale = when {
+            lrmMadSigma >= 0.05f -> lrmMadSigma
+            rawGrid.unit == "m" -> min(lrmStd, 0.40f)
+            lrmMadSigma >= max(1e-3f, lrmStd * 0.22f) -> lrmMadSigma
+            else -> lrmStd
+        }
         val lrmGrid = ScalarGrid(rows, cols, bounds, lrmVals, lrmMin, lrmMax, rawGrid.unit)
 
-        // Sensitivity perturbation LRM for PDF stability check ("ناپایدار" detection)
-        val altRadius = (radius + max(2, radius / 3)).coerceAtMost(min(rows, cols) / 2)
-        val smoothedAlt = separableBoxBlur(rawGrid.values, rows, cols, altRadius)
-        val lrmAltVals = FloatArray(rows * cols) { i -> rawGrid.values[i] - smoothedAlt[i] }
+        // Dual-scale perturbation LRMs for stability verification (smaller AND larger scales)
+        val smallRadius = max(2, (radius * 2) / 3).coerceAtMost(radius)
+        val altRadius = (radius + max(2, radius / 3)).coerceAtMost(max(radius + 1, min(rows, cols) / 2))
+        val smoothedSmall = separableBoxBlur(cleanRaw, rows, cols, smallRadius)
+        val smoothedAlt = separableBoxBlur(cleanRaw, rows, cols, altRadius)
+        val lrmSmallVals = FloatArray(rows * cols) { i -> cleanRaw[i] - smoothedSmall[i] }
+        val lrmAltVals = FloatArray(rows * cols) { i -> cleanRaw[i] - smoothedAlt[i] }
 
-        // 2) Multi-Scale Relief Model (MSRM — Orengo & Petrie inspired: averages 3 physical scales)
-        val rFine = max(2, radius / 2)
+        // 2) Multi-Scale Relief Model (MSRM — Orengo & Petrie calibrated bandpass across physical meters)
+        val rFine = max(1, (radius * 0.45f).roundToInt()).coerceAtLeast(1)
         val rMid = radius
-        val rMacro = min(min(rows, cols) / 3, radius * 2).coerceAtLeast(rMid + 1)
-        val smoothFine = separableBoxBlur(rawGrid.values, rows, cols, rFine)
-        val smoothMacro = separableBoxBlur(rawGrid.values, rows, cols, rMacro)
+        val rMacro = min(min(rows, cols) / 3, max(rMid + 2, (radius * 2.1f).roundToInt())).coerceAtLeast(rMid + 1)
+        val smoothFine = separableBoxBlur(cleanRaw, rows, cols, rFine)
+        val smoothMacro = separableBoxBlur(cleanRaw, rows, cols, rMacro)
+        // Metric scale weighting emphasizes mid/archaeological wavelengths (~15–120 m) on DEM scans
+        val (wFine, wMid, wMacro) = if (rawGrid.unit == "m" && filterRadiusMeters > 80f) {
+            Triple(0.45f, 0.35f, 0.20f)
+        } else {
+            Triple(0.35f, 0.40f, 0.25f)
+        }
         val msrmVals = FloatArray(rows * cols)
         var msrmMin = Float.POSITIVE_INFINITY
         var msrmMax = Float.NEGATIVE_INFINITY
         for (i in msrmVals.indices) {
-            val dFine = rawGrid.values[i] - smoothFine[i]
+            val dFine = cleanRaw[i] - smoothFine[i]
             val dMid = lrmVals[i]
-            val dMacro = rawGrid.values[i] - smoothMacro[i]
-            val combined = (dFine * 0.4f + dMid * 0.35f + dMacro * 0.25f)
+            val dMacro = cleanRaw[i] - smoothMacro[i]
+            val combined = dFine * wFine + dMid * wMid + dMacro * wMacro
             msrmVals[i] = combined
             if (combined < msrmMin) msrmMin = combined
             if (combined > msrmMax) msrmMax = combined
         }
         val msrmGrid = ScalarGrid(rows, cols, bounds, msrmVals, msrmMin, msrmMax, rawGrid.unit)
 
-        // 3) Sky-View Factor (SVF) & Positive Openness (8-azimuth isotropic horizon scan)
-        val (svfGrid, opennessGrid) = computeSvfAndOpenness(
-            rawGrid = rawGrid,
+        // 3) Sky-View Factor (SVF), Positive Openness & Negative Openness (metric-isotropic bilinear rays)
+        val svfResult = computeSvfAndOpenness(
+            rawGrid = ScalarGrid(rows, cols, bounds, cleanRaw, rawGrid.minValue, rawGrid.maxValue, rawGrid.unit),
             cellWidth = cellWidthMeters,
             cellHeight = cellHeightMeters,
             maxSearchRadiusCells = radius.coerceIn(4, 9)
         )
+        val svfGrid = svfResult.first
+        val opennessGrid = svfResult.second
+        val negativeOpennessGrid = svfResult.third
 
         // 4) Closed Depressions / Sink Depth (exact Priority-Flood, Barnes et al. 2014)
         val sinkDepthGrid = computeClosedSinkDepth(rawGrid)
@@ -191,19 +225,36 @@ object TerrainAnalysisEngine {
         // 7) Contours
         val contours = extractContours(rawGrid, contourLevels)
 
-        // 8) Local Anomalies with stability check, plateau tie-break & closed sink depth
-        val anomalies = detectLocalAnomalies(
+        // 8) Local Anomalies: gather full pool first so qanat alignment sees subtle shafts
+        val anomalyPool = detectLocalAnomalies(
             lrmGrid = lrmGrid,
+            msrmGrid = msrmGrid,
             rawGrid = rawGrid,
             sinkDepthGrid = sinkDepthGrid,
+            lrmSmallVals = lrmSmallVals,
             lrmAltVals = lrmAltVals,
-            lrmStd = lrmStd,
+            lrmNoiseScale = lrmNoiseScale,
             sigmaThreshold = anomalySigmaThreshold,
-            filterRadius = radius
+            filterRadius = radius,
+            maxResults = 40
         )
 
-        // 9) Collinear Qanat Shaft Chain Alignment Detector
-        val qanatChains = detectQanatChains(anomalies, cellWidthMeters, cellHeightMeters)
+        // 9) Collinear Qanat Shaft Chain Alignment Detector (Total Least Squares PCA + gap tolerance)
+        val qanatChainsRaw = detectQanatChains(anomalyPool, cellWidthMeters, cellHeightMeters)
+        val chainedIds = qanatChainsRaw.flatMap { it.nodeIds }.toSet()
+        // Keep all nodes that belong to accepted chains plus top remaining strong isolated anomalies
+        val anomalies = anomalyPool.filter { it.id in chainedIds || it.id <= 14 }
+            .sortedByDescending { abs(it.deviation) }
+            .take(max(14, chainedIds.size))
+            .mapIndexed { idx, marker -> marker.copy(id = idx + 1) }
+        val oldToNewId = HashMap<Int, Int>(anomalies.size)
+        for (newM in anomalies) {
+            val orig = anomalyPool.firstOrNull { it.row == newM.row && it.col == newM.col && it.kind == newM.kind }
+            if (orig != null) oldToNewId[orig.id] = newM.id
+        }
+        val qanatChains = qanatChainsRaw.map { chain ->
+            chain.copy(nodeIds = chain.nodeIds.map { oldToNewId[it] ?: it })
+        }
 
         return ProcessedAnalysis(
             rawGrid = rawGrid,
@@ -223,78 +274,99 @@ object TerrainAnalysisEngine {
             reliefMeters = (rawGrid.maxValue - rawGrid.minValue).coerceAtLeast(0f),
             cellWidthMeters = cellWidthMeters,
             cellHeightMeters = cellHeightMeters,
-            filterRadiusCells = radius
+            filterRadiusCells = radius,
+            negativeOpennessGrid = negativeOpennessGrid,
+            lrmMadSigma = lrmMadSigma,
+            filterRadiusMeters = filterRadiusMeters
         )
     }
 
     /**
-     * Computes Sky-View Factor (0..1) and Positive Openness (degrees, 0..180)
-     * across 8 compass azimuths (standard RVT archaeological remote sensing).
+     * Computes Sky-View Factor (0..1), Positive Openness (deg), and Negative Openness (deg)
+     * across 8 compass azimuths using bilinear-interpolated metric-uniform rays (Zakšek et al. 2011; Yokoyama et al. 2002).
      */
     private fun computeSvfAndOpenness(
         rawGrid: ScalarGrid,
         cellWidth: Float,
         cellHeight: Float,
         maxSearchRadiusCells: Int
-    ): Pair<ScalarGrid, ScalarGrid> {
+    ): Triple<ScalarGrid, ScalarGrid, ScalarGrid> {
         val rows = rawGrid.rows
         val cols = rawGrid.cols
         val svfVals = FloatArray(rows * cols)
         val openVals = FloatArray(rows * cols)
-        val dirs = arrayOf(
-            1 to 0, -1 to 0, 0 to 1, 0 to -1,
-            1 to 1, 1 to -1, -1 to 1, -1 to -1
-        )
+        val negOpenVals = FloatArray(rows * cols)
+        val azimuthDegs = doubleArrayOf(0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0)
+        val stepMeters = ((cellWidth + cellHeight) * 0.5).coerceAtLeast(0.5)
+        val maxSteps = maxSearchRadiusCells.coerceIn(3, 10)
+
         var svfMin = Float.POSITIVE_INFINITY
         var svfMax = Float.NEGATIVE_INFINITY
         var opMin = Float.POSITIVE_INFINITY
         var opMax = Float.NEGATIVE_INFINITY
+        var negMin = Float.POSITIVE_INFINITY
+        var negMax = Float.NEGATIVE_INFINITY
 
-        val maxSearchDistMeters = maxSearchRadiusCells * ((cellWidth + cellHeight) * 0.5) * 1.05
+        val invWidth = 1.0 / cellWidth.coerceAtLeast(0.5f)
+        val invHeight = 1.0 / cellHeight.coerceAtLeast(0.5f)
+
         for (r in 0 until rows) {
             for (c in 0 until cols) {
-                val z0 = rawGrid.get(r, c)
+                val z0 = rawGrid.get(r, c).toDouble()
                 var sinHorizonSum = 0.0
-                var zenithSumDeg = 0.0
+                var posZenithSumDeg = 0.0
+                var negNadirSumDeg = 0.0
                 var validDirs = 0
 
-                for ((dr, dc) in dirs) {
+                for (azDeg in azimuthDegs) {
+                    val azRad = Math.toRadians(azDeg)
+                    val dirEast = sin(azRad)
+                    val dirSouth = -cos(azRad) // row index grows southward
                     var maxElevAngle = -PI / 2.0
+                    var minElevAngle = PI / 2.0
                     var bestPosElevAngle = 0.0
                     var sawNeighbor = false
-                    for (step in 1..maxSearchRadiusCells) {
-                        val rr = r + dr * step
-                        val cc = c + dc * step
-                        if (rr < 0 || rr >= rows || cc < 0 || cc >= cols) break
-                        val dist = hypot((dr * step * cellHeight).toDouble(), (dc * step * cellWidth).toDouble())
-                        if (dist < 0.1) continue
-                        if (dist > maxSearchDistMeters) break
-                        val dz = (rawGrid.get(rr, cc) - z0).toDouble()
-                        val angle = atan2(dz, dist)
+
+                    for (step in 1..maxSteps) {
+                        val distM = step * stepMeters
+                        val fc = c + dirEast * distM * invWidth
+                        val fr = r + dirSouth * distM * invHeight
+                        if (fr < 0.0 || fr > (rows - 1).toDouble() || fc < 0.0 || fc > (cols - 1).toDouble()) break
+                        val zSample = sampleBilinearIndex(rawGrid, fc.toFloat(), fr.toFloat()).toDouble()
+                        val angle = atan2(zSample - z0, distM)
                         sawNeighbor = true
                         if (angle > maxElevAngle) maxElevAngle = angle
+                        if (angle < minElevAngle) minElevAngle = angle
                         if (angle > bestPosElevAngle) bestPosElevAngle = angle
                     }
                     if (sawNeighbor) {
                         validDirs++
                         sinHorizonSum += sin(bestPosElevAngle)
-                        zenithSumDeg += Math.toDegrees((PI / 2.0) - maxElevAngle).coerceIn(0.0, 180.0)
+                        posZenithSumDeg += Math.toDegrees((PI / 2.0) - maxElevAngle).coerceIn(0.0, 180.0)
+                        negNadirSumDeg += Math.toDegrees((PI / 2.0) + minElevAngle).coerceIn(0.0, 180.0)
                     }
                 }
 
                 val svf = if (validDirs > 0) (1.0 - (sinHorizonSum / validDirs)).toFloat().coerceIn(0f, 1f) else 1f
-                val open = if (validDirs > 0) (zenithSumDeg / validDirs).toFloat().coerceIn(0f, 180f) else 90f
+                val open = if (validDirs > 0) (posZenithSumDeg / validDirs).toFloat().coerceIn(0f, 180f) else 90f
+                val negOpen = if (validDirs > 0) (negNadirSumDeg / validDirs).toFloat().coerceIn(0f, 180f) else 90f
                 val idx = r * cols + c
                 svfVals[idx] = svf
                 openVals[idx] = open
+                negOpenVals[idx] = negOpen
                 if (svf < svfMin) svfMin = svf
                 if (svf > svfMax) svfMax = svf
                 if (open < opMin) opMin = open
                 if (open > opMax) opMax = open
+                if (negOpen < negMin) negMin = negOpen
+                if (negOpen > negMax) negMax = negOpen
             }
         }
-        return ScalarGrid(rows, cols, rawGrid.bounds, svfVals, svfMin, svfMax.coerceAtLeast(svfMin + 0.01f), "") to
-            ScalarGrid(rows, cols, rawGrid.bounds, openVals, opMin, opMax.coerceAtLeast(opMin + 0.1f), "°")
+        return Triple(
+            ScalarGrid(rows, cols, rawGrid.bounds, svfVals, svfMin, svfMax.coerceAtLeast(svfMin + 0.01f), ""),
+            ScalarGrid(rows, cols, rawGrid.bounds, openVals, opMin, opMax.coerceAtLeast(opMin + 0.1f), "°"),
+            ScalarGrid(rows, cols, rawGrid.bounds, negOpenVals, negMin, negMax.coerceAtLeast(negMin + 0.1f), "°")
+        )
     }
 
     /**
@@ -358,7 +430,8 @@ object TerrainAnalysisEngine {
 
     /**
      * Detects collinear alignments of 3+ same-type anomalies (characteristic of Iranian Qanat shaft lines)
-     * with metric projection sorting, spacing-regularity checks, and overlap deduplication.
+     * using Total Least Squares (PCA) principal-axis refitting, spacing CV checks,
+     * 1-missing-shaft gap tolerance, and overlap deduplication.
      */
     private fun detectQanatChains(
         anomalies: List<AnomalyMarker>,
@@ -371,13 +444,16 @@ object TerrainAnalysisEngine {
             val nodes: List<AnomalyMarker>,
             val azimuthDeg: Float,
             val meanSpacing: Float,
-            val meanPerpErr: Float
+            val perpRmsMeters: Float,
+            val linearityR2: Float,
+            val spacingCv: Float,
+            val hasInferredGap: Boolean
         )
 
         val cellMin = min(cellWidthMeters, cellHeightMeters).coerceAtLeast(0.5f)
-        val minAbDist = max(20f, cellMin * 1.8f)
-        val maxAbDist = max(750f, cellMin * 35f).coerceAtMost(2000f)
-        val maxPerp = max(24f, cellMin * 2.2f).coerceAtMost(85f)
+        val minAbDist = max(18f, cellMin * 1.8f)
+        val maxAbDist = max(750f, cellMin * 38f).coerceAtMost(2200f)
+        val maxPerp = max(22f, cellMin * 2.1f).coerceAtMost(80f)
 
         val rawChains = ArrayList<RawChain>()
         val usedNodeKeys = HashSet<String>()
@@ -394,12 +470,7 @@ object TerrainAnalysisEngine {
                 val abDist = hypot(bx - ax, by - ay)
                 if (abDist < minAbDist || abDist > maxAbDist) continue
 
-                val baseAngle = atan2((by - ay).toDouble(), (bx - ax).toDouble())
-                val cosA = cos(baseAngle)
-                val sinA = sin(baseAngle)
-                val aligned = mutableListOf(a, b)
-                var perpErrSum = 0f
-
+                val candidate = mutableListOf(a, b)
                 for (k in anomalies.indices) {
                     if (k == i || k == j) continue
                     val p = anomalies[k]
@@ -408,46 +479,102 @@ object TerrainAnalysisEngine {
                     val py = p.row * cellHeightMeters
                     val perpDist = abs((by - ay) * px - (bx - ax) * py + bx * ay - by * ax) / abDist
                     if (perpDist <= maxPerp) {
-                        aligned.add(p)
-                        perpErrSum += perpDist
+                        candidate.add(p)
                     }
                 }
+                if (candidate.size < 3) continue
 
-                if (aligned.size >= 3) {
-                    // Project and sort strictly in meters (not cell indices)
-                    val sorted = aligned.sortedBy {
-                        (it.col * cellWidthMeters) * cosA + (it.row * cellHeightMeters) * sinA
-                    }
-                    val key = sorted.joinToString("-") { it.id.toString() }
-                    if (!usedNodeKeys.add(key)) continue
-
-                    val spacings = ArrayList<Float>(sorted.size - 1)
-                    var spacingSum = 0f
-                    for (m in 0 until sorted.size - 1) {
-                        val dx = (sorted[m + 1].col - sorted[m].col) * cellWidthMeters
-                        val dy = (sorted[m + 1].row - sorted[m].row) * cellHeightMeters
-                        val d = hypot(dx, dy)
-                        spacings.add(d)
-                        spacingSum += d
-                    }
-                    val sortedSpacings = spacings.sorted()
-                    val medianSpacing = sortedSpacings[sortedSpacings.size / 2]
-                    val maxSpacing = sortedSpacings.last()
-                    // Reject severely irregular clusters (real qanat shafts exhibit regular spacing)
-                    if (maxSpacing > 260f && maxSpacing > medianSpacing * 2.4f) continue
-                    if (medianSpacing > 0f && maxSpacing > medianSpacing * 2.8f) continue
-
-                    val meanSpacing = spacingSum / spacings.size.coerceAtLeast(1)
-                    val azDeg = ((Math.toDegrees(baseAngle) + 450.0) % 180.0).toFloat()
-                    val meanPerpErr = perpErrSum / (aligned.size - 2).coerceAtLeast(1)
-                    rawChains.add(RawChain(sorted, azDeg, meanSpacing, meanPerpErr))
+                // Refit principal axis using Total Least Squares (2D covariance eigenvector)
+                val meanX = candidate.map { it.col * cellWidthMeters }.average()
+                val meanY = candidate.map { it.row * cellHeightMeters }.average()
+                var sxx = 0.0
+                var syy = 0.0
+                var sxy = 0.0
+                for (p in candidate) {
+                    val dx = p.col * cellWidthMeters - meanX
+                    val dy = p.row * cellHeightMeters - meanY
+                    sxx += dx * dx
+                    syy += dy * dy
+                    sxy += dx * dy
                 }
+                val totalVar = sxx + syy
+                if (totalVar < 1e-3) continue
+                val disc = sqrt(((sxx - syy) * (sxx - syy) + 4.0 * sxy * sxy).coerceAtLeast(0.0))
+                val lambdaMajor = 0.5 * (totalVar + disc)
+                val lambdaMinor = (0.5 * (totalVar - disc)).coerceAtLeast(0.0)
+                val linearityR2 = (lambdaMajor / totalVar).toFloat().coerceIn(0f, 1f)
+                val perpRms = sqrt(lambdaMinor / candidate.size).toFloat()
+                if (perpRms > maxPerp * 0.85f || linearityR2 < 0.94f) continue
+
+                val axisAngle = 0.5 * atan2(2.0 * sxy, sxx - syy)
+                val cosA = cos(axisAngle)
+                val sinA = sin(axisAngle)
+
+                val sorted = candidate.sortedBy {
+                    (it.col * cellWidthMeters) * cosA + (it.row * cellHeightMeters) * sinA
+                }
+                val key = sorted.joinToString("-") { it.id.toString() }
+                if (!usedNodeKeys.add(key)) continue
+
+                val spacings = ArrayList<Float>(sorted.size - 1)
+                for (m in 0 until sorted.size - 1) {
+                    val dx = (sorted[m + 1].col - sorted[m].col) * cellWidthMeters
+                    val dy = (sorted[m + 1].row - sorted[m].row) * cellHeightMeters
+                    spacings.add(hypot(dx, dy))
+                }
+                val sortedSpacings = spacings.sorted()
+                val baseStep = sortedSpacings.first().coerceAtLeast(1f)
+                val medianSpacing = sortedSpacings[sortedSpacings.size / 2].coerceAtLeast(1f)
+
+                // Support at most one collapsed/missing shaft (~2x base spacing) on 3+ node chains
+                var gapCount = 0
+                var validRegularity = true
+                val normalizedSpacings = ArrayList<Float>(spacings.size)
+                for (d in spacings) {
+                    val ratioToMedian = d / medianSpacing
+                    val ratioToBase = d / baseStep
+                    when {
+                        ratioToMedian in 0.55f..1.48f -> normalizedSpacings.add(d)
+                        ratioToBase in 1.65f..2.35f && gapCount == 0 -> {
+                            gapCount++
+                            normalizedSpacings.add(d * 0.5f)
+                        }
+                        ratioToMedian in 1.65f..2.35f && gapCount == 0 -> {
+                            gapCount++
+                            normalizedSpacings.add(d * 0.5f)
+                        }
+                        else -> validRegularity = false
+                    }
+                }
+                if (!validRegularity || normalizedSpacings.isEmpty()) continue
+
+                val meanSpacing = normalizedSpacings.average().toFloat().coerceAtLeast(1f)
+                val spacingVar = normalizedSpacings.map { (it - meanSpacing) * (it - meanSpacing) }.average()
+                val spacingCv = (sqrt(spacingVar) / meanSpacing).toFloat()
+                if (spacingCv > 0.34f) continue
+
+                // Azimuth CW from North in [0, 180)
+                val azDeg = ((Math.toDegrees(axisAngle) + 450.0) % 180.0).toFloat()
+                rawChains.add(
+                    RawChain(
+                        nodes = sorted,
+                        azimuthDeg = azDeg,
+                        meanSpacing = meanSpacing,
+                        perpRmsMeters = perpRms,
+                        linearityR2 = linearityR2,
+                        spacingCv = spacingCv,
+                        hasInferredGap = gapCount > 0
+                    )
+                )
             }
         }
 
         // Suppress duplicate/subset chains with >= 60% node overlap
         val ordered = rawChains.sortedWith(
-            compareByDescending<RawChain> { it.nodes.size }.thenBy { it.meanPerpErr }
+            compareByDescending<RawChain> { it.nodes.size }
+                .thenBy { it.hasInferredGap }
+                .thenByDescending { it.linearityR2 }
+                .thenBy { it.perpRmsMeters }
         )
         val accepted = ArrayList<QanatChain>()
         val acceptedNodeSets = ArrayList<Set<Int>>()
@@ -465,7 +592,11 @@ object TerrainAnalysisEngine {
                     nodeIds = rc.nodes.map { it.id },
                     points = rc.nodes.map { it.lat to it.lon },
                     azimuthDeg = rc.azimuthDeg,
-                    meanSpacingMeters = rc.meanSpacing
+                    meanSpacingMeters = rc.meanSpacing,
+                    linearityR2 = rc.linearityR2,
+                    perpRmsMeters = rc.perpRmsMeters,
+                    spacingCv = rc.spacingCv,
+                    hasInferredGap = rc.hasInferredGap
                 )
             )
             if (accepted.size >= 3) break
@@ -539,19 +670,24 @@ object TerrainAnalysisEngine {
 
     private fun detectLocalAnomalies(
         lrmGrid: ScalarGrid,
+        msrmGrid: ScalarGrid,
         rawGrid: ScalarGrid,
         sinkDepthGrid: ScalarGrid,
+        lrmSmallVals: FloatArray,
         lrmAltVals: FloatArray,
-        lrmStd: Float,
+        lrmNoiseScale: Float,
         sigmaThreshold: Float,
-        filterRadius: Int = 5
+        filterRadius: Int = 5,
+        maxResults: Int = 40
     ): List<AnomalyMarker> {
-        if (!lrmStd.isFinite() || lrmStd < 1e-4f) return emptyList()
-        val threshold = lrmStd * sigmaThreshold
+        if (!lrmNoiseScale.isFinite() || lrmNoiseScale < 1e-4f) return emptyList()
+        val threshold = lrmNoiseScale * sigmaThreshold
         val rows = lrmGrid.rows
         val cols = lrmGrid.cols
         val margin = max(3, filterRadius / 2).coerceAtMost((min(rows, cols) / 2) - 1).coerceAtLeast(1)
-        val win = 4
+        val edgeWarnMargin = margin + max(2, filterRadius / 2)
+        // Scale non-max suppression window proportionally with filter radius
+        val win = (filterRadius / 2 + 1).coerceIn(2, 5)
 
         val candidates = ArrayList<AnomalyMarker>()
         for (r in margin until rows - margin) {
@@ -580,10 +716,22 @@ object TerrainAnalysisEngine {
                     val lon = lrmGrid.bounds.minLon +
                         (c.toDouble() / (cols - 1).coerceAtLeast(1)) * (lrmGrid.bounds.maxLon - lrmGrid.bounds.minLon)
 
-                    // Stability check across perturbed filter scale (PDF page 6)
-                    val altVal = lrmAltVals[r * cols + c]
-                    val sameSign = (valHere > 0f && altVal > 0f) || (valHere < 0f && altVal < 0f)
-                    val isStable = sameSign && abs(altVal) >= threshold * 0.65f
+                    // Dual-scale stability check (both smaller and larger filter scales)
+                    val smallVal = lrmSmallVals[curIdx]
+                    val altVal = lrmAltVals[curIdx]
+                    val sameSignSmall = (valHere > 0f && smallVal > 0f) || (valHere < 0f && smallVal < 0f)
+                    val sameSignLarge = (valHere > 0f && altVal > 0f) || (valHere < 0f && altVal < 0f)
+                    val isStable = sameSignSmall && sameSignLarge &&
+                        abs(smallVal) >= threshold * 0.50f &&
+                        abs(altVal) >= threshold * 0.60f
+
+                    val msrmVal = msrmGrid.get(r, c)
+                    val msrmAgree = if ((valHere > 0f && msrmVal > 0f) || (valHere < 0f && msrmVal < 0f)) {
+                        (abs(msrmVal) / abs(valHere).coerceAtLeast(1e-4f)).coerceIn(0f, 1.5f)
+                    } else 0f
+                    val robustZ = (valHere / lrmNoiseScale).coerceIn(-25f, 25f)
+                    val nearEdge = r < edgeWarnMargin || r >= rows - edgeWarnMargin ||
+                        c < edgeWarnMargin || c >= cols - edgeWarnMargin
 
                     candidates.add(
                         AnomalyMarker(
@@ -596,7 +744,10 @@ object TerrainAnalysisEngine {
                             deviation = valHere,
                             rawValue = rawGrid.get(r, c),
                             sinkDepth = sinkDepthGrid.get(r, c),
-                            isStable = isStable
+                            isStable = isStable,
+                            robustZScore = robustZ,
+                            msrmAgreement = msrmAgree,
+                            nearEdge = nearEdge
                         )
                     )
                 }
@@ -605,7 +756,7 @@ object TerrainAnalysisEngine {
 
         return candidates
             .sortedByDescending { abs(it.deviation) }
-            .take(14)
+            .take(maxResults)
             .mapIndexed { idx, marker -> marker.copy(id = idx + 1) }
     }
 
@@ -729,52 +880,107 @@ object TerrainAnalysisEngine {
         return ScalarGrid(gridSize, gridSize, bounds, out, minV, maxV, unit)
     }
 
+    private fun sampleBilinearIndex(grid: ScalarGrid, fc: Float, fr: Float): Float {
+        val x0 = fc.toInt().coerceIn(0, grid.cols - 1)
+        val y0 = fr.toInt().coerceIn(0, grid.rows - 1)
+        val x1 = (x0 + 1).coerceAtMost(grid.cols - 1)
+        val y1 = (y0 + 1).coerceAtMost(grid.rows - 1)
+        val dx = (fc - x0).coerceIn(0f, 1f)
+        val dy = (fr - y0).coerceIn(0f, 1f)
+        val top = grid.get(y0, x0) + (grid.get(y0, x1) - grid.get(y0, x0)) * dx
+        val bot = grid.get(y1, x0) + (grid.get(y1, x1) - grid.get(y1, x0)) * dx
+        return top + (bot - top) * dy
+    }
+
+    private fun sanitizeNonFinite(values: FloatArray, fallback: Float): FloatArray {
+        var needsCopy = false
+        for (v in values) {
+            if (!v.isFinite()) {
+                needsCopy = true
+                break
+            }
+        }
+        if (!needsCopy) return values
+        return FloatArray(values.size) { i -> if (values[i].isFinite()) values[i] else fallback }
+    }
+
+    private fun computeRobustMadSigma(values: FloatArray): Float {
+        if (values.isEmpty()) return 0f
+        val sorted = values.filter { it.isFinite() }.sorted()
+        if (sorted.isEmpty()) return 0f
+        val median = sorted[sorted.size / 2]
+        val absDevs = FloatArray(sorted.size) { i -> abs(sorted[i] - median) }
+        absDevs.sort()
+        val mad = absDevs[absDevs.size / 2]
+        return mad * 1.4826f
+    }
+
+    /**
+     * Separable 2-pass box blur (triangular/pseudo-Gaussian kernel) with odd-reflection
+     * boundary extension: `f(-k) = 2*f(0) - f(k)`. Preserves linear plane slopes with zero edge drift.
+     */
     private fun separableBoxBlur(src: FloatArray, rows: Int, cols: Int, radius: Int): FloatArray {
         if (radius <= 0 || rows == 0 || cols == 0) return src.copyOf()
+        val maxCol = cols - 1
+        val maxRow = rows - 1
+        val winSize = radius * 2 + 1
         val temp = FloatArray(rows * cols)
         val dst = FloatArray(rows * cols)
+
+        fun sampleRowReflected(arr: FloatArray, rowOffset: Int, idx: Int): Float {
+            return when {
+                idx < 0 -> {
+                    val m = (-idx).coerceAtMost(maxCol)
+                    2f * arr[rowOffset] - arr[rowOffset + m]
+                }
+                idx > maxCol -> {
+                    val m = (maxCol - (idx - maxCol)).coerceAtLeast(0)
+                    2f * arr[rowOffset + maxCol] - arr[rowOffset + m]
+                }
+                else -> arr[rowOffset + idx]
+            }
+        }
+
+        fun sampleColReflected(arr: FloatArray, col: Int, idx: Int): Float {
+            return when {
+                idx < 0 -> {
+                    val m = (-idx).coerceAtMost(maxRow)
+                    2f * arr[col] - arr[m * cols + col]
+                }
+                idx > maxRow -> {
+                    val m = (maxRow - (idx - maxRow)).coerceAtLeast(0)
+                    2f * arr[maxRow * cols + col] - arr[m * cols + col]
+                }
+                else -> arr[idx * cols + col]
+            }
+        }
 
         repeat(2) { pass ->
             val input = if (pass == 0) src else dst
             for (r in 0 until rows) {
+                val ro = r * cols
                 var sum = 0.0
-                var count = 0
-                for (c in 0..min(radius, cols - 1)) {
-                    sum += input[r * cols + c]
-                    count++
+                for (k in -radius..radius) {
+                    sum += sampleRowReflected(input, ro, k)
                 }
                 for (c in 0 until cols) {
-                    temp[r * cols + c] = (sum / count).toFloat()
-                    val nextC = c + radius + 1
-                    if (nextC < cols) {
-                        sum += input[r * cols + nextC]
-                        count++
-                    }
-                    val oldC = c - radius
-                    if (oldC >= 0) {
-                        sum -= input[r * cols + oldC]
-                        count--
+                    temp[ro + c] = (sum / winSize).toFloat()
+                    if (c < maxCol) {
+                        sum += sampleRowReflected(input, ro, c + radius + 1)
+                        sum -= sampleRowReflected(input, ro, c - radius)
                     }
                 }
             }
             for (c in 0 until cols) {
                 var sum = 0.0
-                var count = 0
-                for (r in 0..min(radius, rows - 1)) {
-                    sum += temp[r * cols + c]
-                    count++
+                for (k in -radius..radius) {
+                    sum += sampleColReflected(temp, c, k)
                 }
                 for (r in 0 until rows) {
-                    dst[r * cols + c] = (sum / count).toFloat()
-                    val nextR = r + radius + 1
-                    if (nextR < rows) {
-                        sum += temp[nextR * cols + c]
-                        count++
-                    }
-                    val oldR = r - radius
-                    if (oldR >= 0) {
-                        sum -= temp[oldR * cols + c]
-                        count--
+                    dst[r * cols + c] = (sum / winSize).toFloat()
+                    if (r < maxRow) {
+                        sum += sampleColReflected(temp, c, r + radius + 1)
+                        sum -= sampleColReflected(temp, c, r - radius)
                     }
                 }
             }

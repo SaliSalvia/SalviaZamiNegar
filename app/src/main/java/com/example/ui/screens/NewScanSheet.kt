@@ -205,7 +205,7 @@ fun NewScanSheet(
                     value = latText,
                     onValueChange = { latText = it },
                     label = { Text("عرض جغرافیایی (Lat)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                     singleLine = true,
                     enabled = !fetchState.isLoading,
                     modifier = Modifier
@@ -216,7 +216,7 @@ fun NewScanSheet(
                     value = lonText,
                     onValueChange = { lonText = it },
                     label = { Text("طول جغرافیایی (Lon)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                     singleLine = true,
                     enabled = !fetchState.isLoading,
                     modifier = Modifier

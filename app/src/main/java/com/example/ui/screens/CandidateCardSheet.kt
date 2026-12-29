@@ -52,8 +52,11 @@ import com.example.data.model.EvidenceGrade
 import com.example.data.model.FieldReportItem
 import com.example.data.model.ReviewDecision
 import com.example.data.model.ScreeningCandidate
+import com.example.ui.components.ConfidenceScoreGauge
 import com.example.ui.components.EvidenceBalanceBar
 import com.example.ui.components.LtrMonoText
+import com.example.ui.components.glassSheen
+import com.example.ui.components.reticleCorners
 import com.example.ui.components.topographicBackdrop
 import com.example.ui.theme.AmberCaution
 import com.example.ui.theme.CopperPrimary
@@ -146,6 +149,8 @@ fun CandidateCardSheet(
                             lineColor = CyanSecondary.copy(alpha = 0.05f),
                             glowColor = gradeColor.copy(alpha = 0.08f)
                         )
+                        .glassSheen(accentGlow = gradeColor.copy(alpha = 0.10f))
+                        .reticleCorners(color = CyanSecondary.copy(alpha = 0.42f), cornerLength = 9.dp)
                         .padding(12.dp)
                 ) {
                     LtrMonoText(
@@ -163,6 +168,14 @@ fun CandidateCardSheet(
                     }
                 }
             }
+
+            // Statistical Confidence & Convergence Index (MAD Z-score + optional PCA R²)
+            ConfidenceScoreGauge(
+                score = candidate.confidenceScore,
+                robustZScore = candidate.robustZScore,
+                linearityR2 = candidate.linearityR2,
+                isStable = candidate.isStable
+            )
 
             // Conceptual tug-of-war balance bar between supporting vs contradicting/alternative evidence
             EvidenceBalanceBar(
@@ -197,9 +210,19 @@ fun CandidateCardSheet(
                 items = if (candidate.alternativeExplanations.isNotEmpty()) {
                     candidate.alternativeExplanations
                 } else {
-                    listOf("در شعاع ۹۵ متری این نقطه، عارضه مدرن ثبت‌شده در OSM یافت نشد (نیاز به تایید میدانی همچنان برقرار است).")
+                    listOf("در شعاع متناسب با نوع عارضه، اثر مدرن ثبت‌شده در OSM یافت نشد (تایید میدانی همچنان لازم است).")
                 }
             )
+
+            // Explicit Error Sources Breakdown
+            if (candidate.errorSources.isNotEmpty()) {
+                EvidenceSection(
+                    title = "منابع خطا و عدم قطعیت این نقطه",
+                    icon = Icons.Rounded.Info,
+                    color = CoralAlert,
+                    items = candidate.errorSources
+                )
+            }
 
             // Uncertainty boundary
             Surface(

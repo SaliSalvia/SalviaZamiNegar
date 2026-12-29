@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -22,10 +25,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -103,6 +108,186 @@ fun Modifier.topographicBackdrop(
 }
 
 /**
+ * Precision research/tactical corner bracket ticks drawn sharply over the four corners.
+ */
+fun Modifier.reticleCorners(
+    color: Color = CyanSecondary.copy(alpha = 0.55f),
+    cornerLength: Dp = 10.dp,
+    strokeWidth: Dp = 1.4.dp,
+    inset: Dp = 2.dp
+): Modifier = this.drawWithContent {
+    drawContent()
+    val len = cornerLength.toPx()
+    val sw = strokeWidth.toPx()
+    val pad = inset.toPx()
+    val r = size.width - pad
+    val b = size.height - pad
+    // Top-left
+    drawLine(color, Offset(pad, pad + len), Offset(pad, pad), strokeWidth = sw)
+    drawLine(color, Offset(pad, pad), Offset(pad + len, pad), strokeWidth = sw)
+    // Top-right
+    drawLine(color, Offset(r - len, pad), Offset(r, pad), strokeWidth = sw)
+    drawLine(color, Offset(r, pad), Offset(r, pad + len), strokeWidth = sw)
+    // Bottom-left
+    drawLine(color, Offset(pad, b - len), Offset(pad, b), strokeWidth = sw)
+    drawLine(color, Offset(pad, b), Offset(pad + len, b), strokeWidth = sw)
+    // Bottom-right
+    drawLine(color, Offset(r - len, b), Offset(r, b), strokeWidth = sw)
+    drawLine(color, Offset(r, b), Offset(r, b - len), strokeWidth = sw)
+}
+
+/**
+ * Ultra-subtle precision micro-grid backdrop for telemetry surfaces and data viewports.
+ */
+fun Modifier.microGridBackdrop(
+    lineColor: Color = Color.White.copy(alpha = 0.032f),
+    stepDp: Dp = 22.dp
+): Modifier = this.drawBehind {
+    val step = stepDp.toPx().coerceAtLeast(8f)
+    var x = step
+    while (x < size.width) {
+        drawLine(lineColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 0.8f)
+        x += step
+    }
+    var y = step
+    while (y < size.height) {
+        drawLine(lineColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 0.8f)
+        y += step
+    }
+}
+
+/**
+ * Layered dark glassmorphic sheen with subtle top-edge light catch and ambient corner glow.
+ */
+fun Modifier.glassSheen(
+    accentGlow: Color = CyanSecondary.copy(alpha = 0.09f),
+    secondaryGlow: Color = CopperPrimary.copy(alpha = 0.06f)
+): Modifier = this.drawBehind {
+    val w = size.width
+    val h = size.height
+    drawRect(
+        brush = Brush.verticalGradient(
+            colors = listOf(Color.White.copy(alpha = 0.055f), Color.Transparent),
+            startY = 0f,
+            endY = h * 0.42f
+        )
+    )
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(accentGlow, Color.Transparent),
+            center = Offset(w * 0.92f, h * 0.08f),
+            radius = maxOf(w, h) * 0.52f
+        ),
+        radius = maxOf(w, h) * 0.52f,
+        center = Offset(w * 0.92f, h * 0.08f)
+    )
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(secondaryGlow, Color.Transparent),
+            center = Offset(w * 0.08f, h * 0.92f),
+            radius = maxOf(w, h) * 0.48f
+        ),
+        radius = maxOf(w, h) * 0.48f,
+        center = Offset(w * 0.08f, h * 0.92f)
+    )
+}
+
+/**
+ * Animated statistical confidence / convergence index bar with robust Z-score & optional R² telemetry.
+ * Explicitly communicates multi-layer convergence rather than a false discovery probability.
+ */
+@Composable
+fun ConfidenceScoreGauge(
+    score: Int,
+    robustZScore: Float,
+    linearityR2: Float? = null,
+    isStable: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val clamped = score.coerceIn(0, 100)
+    val animatedFrac by animateFloatAsState(
+        targetValue = clamped / 100f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
+        label = "confidence_bar"
+    )
+    val accent = when {
+        !isStable -> AmberCaution
+        clamped >= 70 -> EmeraldValid
+        clamped >= 45 -> AmberCaution
+        else -> CoralAlert
+    }
+
+    Surface(
+        color = Color(0xFF07111D).copy(alpha = 0.85f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(0.7.dp, accent.copy(alpha = 0.42f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .reticleCorners(color = accent.copy(alpha = 0.45f), cornerLength = 7.dp, strokeWidth = 1.2.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "شاخص اعتماد و هم‌گرایی آماری",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                LtrMonoText(
+                    text = "$clamped / 100",
+                    color = accent
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.White.copy(alpha = 0.08f))
+            ) {
+                if (animatedFrac > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(animatedFrac.coerceIn(0.03f, 1f))
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Brush.horizontalGradient(listOf(CyanSecondary.copy(alpha = 0.78f), accent)))
+                    )
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                LtrMonoText(
+                    text = String.format(Locale.US, "Z = %+.1fσ (MAD)", robustZScore),
+                    color = CyanSecondary
+                )
+                if (linearityR2 != null) {
+                    LtrMonoText(
+                        text = String.format(Locale.US, "PCA R² = %.3f", linearityR2),
+                        color = CopperPrimaryBright
+                    )
+                } else {
+                    Text(
+                        text = if (isStable) "پایدار در ۲ مقیاس" else "سقف محدود (ناپایدار)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isStable) EmeraldValid else AmberCaution
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
  * Conceptual executive screening summary showing:
  * - Candidate grade donut gauge (قوی / متوسط / ضعیف)
  * - Layer completeness segmented bar
@@ -141,6 +326,8 @@ fun ConceptualScreeningSummaryCard(
                     lineColor = CyanSecondary.copy(alpha = 0.055f),
                     glowColor = CopperPrimary.copy(alpha = 0.08f)
                 )
+                .glassSheen(accentGlow = CyanSecondary.copy(alpha = 0.09f), secondaryGlow = CopperPrimary.copy(alpha = 0.07f))
+                .reticleCorners(color = CyanSecondary.copy(alpha = 0.45f), cornerLength = 10.dp)
                 .padding(14.dp)
         ) {
             Row(

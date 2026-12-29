@@ -113,7 +113,7 @@ fun ServerSettingsSheet(
                         text = if (currentConfig.isConfigured) {
                             "سرور خارجی متصل است (آماده دریافت واقعی لایه‌های Sentinel-2 STAC، InSAR و همگام‌سازی بازبینی و گزارش میدانی)."
                         } else {
-                            "حالت فعلی: پردازش ۱۰۰٪ محلی روی گوشی. می‌توانید فایل render.yaml همین مخزن GitHub را مستقیماً به Render (یا کانتینر backend/ به Altare) متصل کرده و آدرس آن را اینجا وارد کنید."
+                            "حالت فعلی: پردازش ۱۰۰٪ محلی روی گوشی. برای سرور قدرتمندتر (۴ گیگ رم، بدون خواب رفتن و بدون نیاز به باز کردن پورت)، اسکریپت deploy-altare.sh را روی Altare با تونل Cloudflare اجرا کرده و آدرس HTTPS و توکن را اینجا وارد کنید (سازگار با Render و هر سرور HTTPS دیگر)."
                         },
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -123,7 +123,7 @@ fun ServerSettingsSheet(
             OutlinedTextField(
                 value = urlText,
                 onValueChange = { urlText = it },
-                label = { Text("آدرس HTTPS سرور (مثال: https://api.example.com)") },
+                label = { Text("آدرس HTTPS سرور (مثال: https://xxx.trycloudflare.com)") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()

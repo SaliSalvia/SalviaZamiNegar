@@ -11,7 +11,7 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #050a11;
+      background: #0d1a2a;
       touch-action: none;
       -webkit-user-select: none;
       user-select: none;
@@ -136,13 +136,32 @@
       };
 
       const CSS_CDNS = [
-        'https://unpkg.com/maplibre-gl@5.1.0/dist/maplibre-gl.css',
-        'https://cdn.jsdelivr.net/npm/maplibre-gl@5.1.0/dist/maplibre-gl.css'
+        'https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css',
+        'https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css'
       ];
       const JS_CDNS = [
-        'https://unpkg.com/maplibre-gl@5.1.0/dist/maplibre-gl.js',
-        'https://cdn.jsdelivr.net/npm/maplibre-gl@5.1.0/dist/maplibre-gl.js'
+        'https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js',
+        'https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js'
       ];
+
+      function detectWebGL() {
+        try {
+          const c = document.createElement('canvas');
+          const gl = c.getContext('webgl2') || c.getContext('webgl') || c.getContext('experimental-webgl');
+          return !!gl;
+        } catch (e) {
+          return false;
+        }
+      }
+
+      window.addEventListener('error', function (ev) {
+        if (!mapReady && ev && ev.message) {
+          const msg = String(ev.message).toLowerCase();
+          if (msg.indexOf('webgl') >= 0 || msg.indexOf('maplibregl') >= 0 || msg.indexOf('securityerror') >= 0) {
+            bridge.onMapError(ev.message);
+          }
+        }
+      });
 
       function loadCss(urls, i) {
         if (i >= urls.length) return;
@@ -206,17 +225,49 @@
         bridge.onCameraChanged(c.lat, c.lng, map.getZoom(), map.getPitch(), map.getBearing());
       }
 
+      function parseNum(raw, fallback) {
+        const n = Number(raw);
+        return (isFinite(n) && !isNaN(n)) ? n : fallback;
+      }
+
+      const initLon = parseNum('__INIT_LON__', 51.4048);
+      const initLat = parseNum('__INIT_LAT__', 33.9688);
+      const initZoom = parseNum('__INIT_ZOOM__', 14.5);
+      const initPitch = parseNum('__INIT_PITCH__', 50);
+
+      function markReady() {
+        if (mapReady) return;
+        mapReady = true;
+        applyBasemapVisibility(currentBasemap);
+        if (currentTerrainEnabled) {
+          try {
+            map.setTerrain({ source: 'terrarium-dem', exaggeration: currentExaggeration });
+          } catch (e) {}
+        }
+        for (let i = 0; i < pendingCalls.length; i++) {
+          try { pendingCalls[i](); } catch (e) {}
+        }
+        pendingCalls = [];
+        emitCamera();
+        bridge.onMapReady();
+      }
+
       function initMap() {
+        if (!detectWebGL()) {
+          bridge.onMapError('WebGL unavailable');
+          return;
+        }
         try {
           map = new maplibregl.Map({
             container: 'map',
-            center: [52.8916, 29.9352],
-            zoom: 14.5,
-            pitch: 52,
+            center: [initLon, initLat],
+            zoom: initZoom,
+            pitch: initPitch,
             bearing: 0,
             maxPitch: 85,
             minZoom: 2,
             maxZoom: 19,
+            fadeDuration: 150,
             attributionControl: { compact: true },
             style: {
               version: 8,
@@ -264,7 +315,7 @@
                 'osm-features': { type: 'geojson', data: emptyFc() }
               },
               layers: [
-                { id: 'bg', type: 'background', paint: { 'background-color': '#050a11' } },
+                { id: 'bg', type: 'background', paint: { 'background-color': '#0d1a2a' } },
                 { id: 'esri-sat-layer', type: 'raster', source: 'esri-sat', minzoom: 0, maxzoom: 22 },
                 { id: 'opentopo-layer', type: 'raster', source: 'opentopo', minzoom: 0, maxzoom: 22, layout: { visibility: 'none' } },
                 {
@@ -320,38 +371,23 @@
                   source: 'draw-line',
                   paint: { 'line-color': '#ffc478', 'line-width': 2.8, 'line-dasharray': [2, 1.2] }
                 }
-              ],
-              sky: {
-                'sky-color': '#061224',
-                'sky-horizon-blend': 0.35,
-                'horizon-color': '#183452',
-                'horizon-fog-blend': 0.5,
-                'fog-color': '#0b1829',
-                'fog-ground-blend': 0.35
-              },
-              terrain: {
-                source: 'terrarium-dem',
-                exaggeration: currentExaggeration
-              }
+              ]
             }
           });
 
-          map.on('load', function () {
-            mapReady = true;
-            applyBasemapVisibility(currentBasemap);
-            if (!currentTerrainEnabled) map.setTerrain(null);
-            for (let i = 0; i < pendingCalls.length; i++) {
-              try { pendingCalls[i](); } catch (e) {}
-            }
-            pendingCalls = [];
-            emitCamera();
-            bridge.onMapReady();
+          map.on('style.load', markReady);
+          map.on('load', markReady);
+
+          map.on('webglcontextlost', function () {
+            bridge.onMapError('WebGL context lost');
           });
 
           map.on('error', function (ev) {
-            // Ignore transient individual tile errors so map stays active
-            if (!mapReady && ev && ev.error && String(ev.error).toLowerCase().indexOf('webgl') >= 0) {
-              bridge.onMapError('WebGL unavailable');
+            if (!mapReady && ev && ev.error) {
+              const msg = String(ev.error).toLowerCase();
+              if (msg.indexOf('webgl') >= 0 || msg.indexOf('shader') >= 0 || msg.indexOf('worker') >= 0) {
+                bridge.onMapError('WebGL shader/worker error');
+              }
             }
           });
 
@@ -619,7 +655,9 @@
               const el = document.createElement('div');
               el.className = 'zn-bm-marker';
               el.style.background = b.color;
-              el.innerHTML = '<span>★</span>';
+              const star = document.createElement('span');
+              star.textContent = '★';
+              el.appendChild(star);
               el.addEventListener('click', function (ev) {
                 ev.stopPropagation();
                 lastPointerClickTime = Date.now();
@@ -631,10 +669,14 @@
         }
       };
 
-      loadCss(CSS_CDNS, 0);
-      loadJs(JS_CDNS, 0, initMap, function (err) {
-        bridge.onMapError(err);
-      });
+      if (!detectWebGL()) {
+        bridge.onMapError('WebGL unavailable');
+      } else {
+        loadCss(CSS_CDNS, 0);
+        loadJs(JS_CDNS, 0, initMap, function (err) {
+          bridge.onMapError(err);
+        });
+      }
     })();
   </script>
 </body>

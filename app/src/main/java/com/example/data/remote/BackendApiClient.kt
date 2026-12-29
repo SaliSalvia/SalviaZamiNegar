@@ -87,7 +87,22 @@ class BackendApiClient(context: Context) {
                 val json = runCatching { JSONObject(body) }.getOrNull()
                 val insar = if (json?.optBoolean("insar_configured") == true) "InSAR فعال" else "InSAR نیازمند URL"
                 val fb = if (json?.optBoolean("firebase_storage_cache") == true) "کش Firebase فعال" else "ذخیره روی DB سرور"
-                "اتصال موفق (HTTP ${resp.code}) · Sentinel-2 STAC آماده · $insar · $fb"
+                val dbLabel = when (json?.optString("db_backend")?.lowercase()) {
+                    "sqlite" -> "SQLite"
+                    "postgresql" -> "PostgreSQL"
+                    else -> ""
+                }
+                val s2Grid = json?.optInt("s2_grid_size", 0) ?: 0
+                val insarGrid = json?.optInt("insar_grid_size", 0) ?: 0
+                val maxAoiM = json?.optInt("max_aoi_width_meters", 0) ?: 0
+                val profileParts = buildList {
+                    if (dbLabel.isNotBlank()) add(dbLabel)
+                    if (s2Grid > 0) add("S2 ${s2Grid}×${s2Grid}")
+                    if (insarGrid > 0) add("InSAR ${insarGrid}×${insarGrid}")
+                    if (maxAoiM > 0) add("تا ${maxAoiM / 1000}km")
+                }
+                val profileSuffix = if (profileParts.isNotEmpty()) " · ${profileParts.joinToString(" · ")}" else ""
+                "اتصال موفق (HTTP ${resp.code}) · Sentinel-2 STAC آماده · $insar · $fb$profileSuffix"
             }
         }
     }

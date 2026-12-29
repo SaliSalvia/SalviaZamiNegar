@@ -17,12 +17,13 @@ object GeoPolygonUtils {
     private const val METERS_PER_DEG_LAT = 111320.0
 
     fun computePolygonBounds(points: List<GeoPoint>): GeoBounds? {
-        if (points.isEmpty()) return null
+        val valid = points.filter { it.lat.isFinite() && it.lon.isFinite() }
+        if (valid.isEmpty()) return null
         var minLat = Double.POSITIVE_INFINITY
         var maxLat = Double.NEGATIVE_INFINITY
         var minLon = Double.POSITIVE_INFINITY
         var maxLon = Double.NEGATIVE_INFINITY
-        for (p in points) {
+        for (p in valid) {
             if (p.lat < minLat) minLat = p.lat
             if (p.lat > maxLat) maxLat = p.lat
             if (p.lon < minLon) minLon = p.lon
@@ -51,21 +52,22 @@ object GeoPolygonUtils {
     }
 
     fun computeAreaSqMeters(points: List<GeoPoint>): Double {
-        if (points.size < 3) return 0.0
-        val refLat = points.map { it.lat }.average()
-        val refLon = points.map { it.lon }.average()
+        val valid = points.filter { it.lat.isFinite() && it.lon.isFinite() }
+        if (valid.size < 3) return 0.0
+        val refLat = valid.map { it.lat }.average()
+        val refLon = valid.map { it.lon }.average()
         val mPerDegLon = METERS_PER_DEG_LAT * cos(Math.toRadians(refLat))
         var sum = 0.0
-        for (i in points.indices) {
-            val a = points[i]
-            val b = points[(i + 1) % points.size]
+        for (i in valid.indices) {
+            val a = valid[i]
+            val b = valid[(i + 1) % valid.size]
             val ax = (a.lon - refLon) * mPerDegLon
             val ay = (a.lat - refLat) * METERS_PER_DEG_LAT
             val bx = (b.lon - refLon) * mPerDegLon
             val by = (b.lat - refLat) * METERS_PER_DEG_LAT
             sum += ax * by - bx * ay
         }
-        return abs(sum) * 0.5
+        return (abs(sum) * 0.5).takeIf { it.isFinite() } ?: 0.0
     }
 
     fun computePerimeterMeters(points: List<GeoPoint>): Double {

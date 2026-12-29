@@ -270,98 +270,111 @@ class DemRemoteDataSource {
         targetSize: Int,
         onProgress: (Float, String) -> Unit
     ): Pair<ScalarGrid, Double> {
-        val xMinF = lonToTileX(bounds.minLon, zoom)
-        val xMaxF = lonToTileX(bounds.maxLon, zoom)
-        val yMinF = latToTileY(bounds.maxLat, zoom) // note: Web Mercator y increases southward
-        val yMaxF = latToTileY(bounds.minLat, zoom)
+        var activeZoom = zoom
+        var xMinF = lonToTileX(bounds.minLon, activeZoom)
+        var xMaxF = lonToTileX(bounds.maxLon, activeZoom)
+        var yMinF = latToTileY(bounds.maxLat, activeZoom) // note: Web Mercator y increases southward
+        var yMaxF = latToTileY(bounds.minLat, activeZoom)
 
-        val tileXStart = floor(xMinF).toInt()
-        val tileXEnd = floor(xMaxF).toInt()
-        val tileYStart = floor(yMinF).toInt()
-        val tileYEnd = floor(yMaxF).toInt()
+        var tileXStart = floor(xMinF).toInt()
+        var tileXEnd = floor(xMaxF).toInt()
+        var tileYStart = floor(yMinF).toInt()
+        var tileYEnd = floor(yMaxF).toInt()
 
-        val maxTileIndex = (1 shl zoom) - 1
+        while (((tileXEnd - tileXStart + 1) * (tileYEnd - tileYStart + 1) > 25) && activeZoom > 8) {
+            activeZoom--
+            xMinF = lonToTileX(bounds.minLon, activeZoom)
+            xMaxF = lonToTileX(bounds.maxLon, activeZoom)
+            yMinF = latToTileY(bounds.maxLat, activeZoom)
+            yMaxF = latToTileY(bounds.minLat, activeZoom)
+            tileXStart = floor(xMinF).toInt()
+            tileXEnd = floor(xMaxF).toInt()
+            tileYStart = floor(yMinF).toInt()
+            tileYEnd = floor(yMaxF).toInt()
+        }
+
+        val maxTileIndex = (1 shl activeZoom) - 1
         val tileCount = ((tileXEnd - tileXStart + 1) * (tileYEnd - tileYStart + 1)).coerceAtLeast(1)
         val tiles = HashMap<Pair<Int, Int>, Bitmap>(tileCount)
 
-        var fetched = 0
-        for (ty in tileYStart..tileYEnd) {
-            for (tx in tileXStart..tileXEnd) {
-                val wrappedX = ((tx % (maxTileIndex + 1)) + (maxTileIndex + 1)) % (maxTileIndex + 1)
-                val clampedY = ty.coerceIn(0, maxTileIndex)
-                val url = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/$zoom/$wrappedX/$clampedY.png"
-                val request = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "ZeminNegarHeritageAndroid/1.0")
-                    .build()
-                client.newCall(request).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IOException("HTTP ${resp.code} هنگام دریافت تایل Terrarium")
-                    }
-                    val bytes = resp.body?.bytes() ?: throw IOException("پاسخ خالی از سرور تایل")
-                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        ?: throw IOException("خطا در رمزگشایی PNG تایل")
-                    tiles[tx to ty] = bitmap
-                }
-                fetched++
-                onProgress(
-                    0.2f + (fetched.toFloat() / tileCount) * 0.5f,
-                    "دریافت تایل ارتفاعی $fetched از $tileCount…"
-                )
-            }
-        }
-
-        // Bilinear sample each target cell from the stitched tiles
         val values = FloatArray(targetSize * targetSize)
         var minV = Float.POSITIVE_INFINITY
         var maxV = Float.NEGATIVE_INFINITY
-
-        fun sampleElevation(lat: Double, lon: Double): Float {
-            val fx = lonToTileX(lon, zoom)
-            val fy = latToTileY(lat, zoom)
-            val tx = floor(fx).toInt()
-            val ty = floor(fy).toInt()
-            val bmp = tiles[tx to ty] ?: return Float.NaN
-            val px = ((fx - tx) * (bmp.width - 1)).coerceIn(0.0, (bmp.width - 1).toDouble())
-            val py = ((fy - ty) * (bmp.height - 1)).coerceIn(0.0, (bmp.height - 1).toDouble())
-            val x0 = floor(px).toInt()
-            val y0 = floor(py).toInt()
-            val x1 = (x0 + 1).coerceAtMost(bmp.width - 1)
-            val y1 = (y0 + 1).coerceAtMost(bmp.height - 1)
-            val dx = (px - x0).toFloat()
-            val dy = (py - y0).toFloat()
-
-            val e00 = decodeTerrariumPixel(bmp.getPixel(x0, y0))
-            val e10 = decodeTerrariumPixel(bmp.getPixel(x1, y0))
-            val e01 = decodeTerrariumPixel(bmp.getPixel(x0, y1))
-            val e11 = decodeTerrariumPixel(bmp.getPixel(x1, y1))
-
-            val top = e00 + (e10 - e00) * dx
-            val bot = e01 + (e11 - e01) * dx
-            return top + (bot - top) * dy
-        }
-
         var missingCount = 0
-        for (r in 0 until targetSize) {
-            // Row 0 = north (maxLat), Row last = south (minLat)
-            val fracY = r.toDouble() / (targetSize - 1).coerceAtLeast(1)
-            val lat = bounds.maxLat - fracY * (bounds.maxLat - bounds.minLat)
-            for (c in 0 until targetSize) {
-                val fracX = c.toDouble() / (targetSize - 1).coerceAtLeast(1)
-                val lon = bounds.minLon + fracX * (bounds.maxLon - bounds.minLon)
-                val elev = sampleElevation(lat, lon)
-                if (elev.isFinite()) {
-                    values[r * targetSize + c] = elev
-                    if (elev < minV) minV = elev
-                    if (elev > maxV) maxV = elev
-                } else {
-                    values[r * targetSize + c] = Float.NaN
-                    missingCount++
+
+        try {
+            var fetched = 0
+            for (ty in tileYStart..tileYEnd) {
+                for (tx in tileXStart..tileXEnd) {
+                    val wrappedX = ((tx % (maxTileIndex + 1)) + (maxTileIndex + 1)) % (maxTileIndex + 1)
+                    val clampedY = ty.coerceIn(0, maxTileIndex)
+                    val url = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/$activeZoom/$wrappedX/$clampedY.png"
+                    val request = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", "ZeminNegarHeritageAndroid/1.0")
+                        .build()
+                    client.newCall(request).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw IOException("HTTP ${resp.code} هنگام دریافت تایل Terrarium")
+                        }
+                        val bytes = resp.body?.bytes() ?: throw IOException("پاسخ خالی از سرور تایل")
+                        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            ?: throw IOException("خطا در رمزگشایی PNG تایل")
+                        tiles[tx to ty] = bitmap
+                    }
+                    fetched++
+                    onProgress(
+                        0.2f + (fetched.toFloat() / tileCount) * 0.5f,
+                        "دریافت تایل ارتفاعی $fetched از $tileCount…"
+                    )
                 }
             }
-        }
 
-        tiles.values.forEach { it.recycle() }
+            fun sampleElevation(lat: Double, lon: Double): Float {
+                val fx = lonToTileX(lon, activeZoom)
+                val fy = latToTileY(lat, activeZoom)
+                val tx = floor(fx).toInt()
+                val ty = floor(fy).toInt()
+                val bmp = tiles[tx to ty] ?: return Float.NaN
+                val px = ((fx - tx) * (bmp.width - 1)).coerceIn(0.0, (bmp.width - 1).toDouble())
+                val py = ((fy - ty) * (bmp.height - 1)).coerceIn(0.0, (bmp.height - 1).toDouble())
+                val x0 = floor(px).toInt()
+                val y0 = floor(py).toInt()
+                val x1 = (x0 + 1).coerceAtMost(bmp.width - 1)
+                val y1 = (y0 + 1).coerceAtMost(bmp.height - 1)
+                val dx = (px - x0).toFloat()
+                val dy = (py - y0).toFloat()
+
+                val e00 = decodeTerrariumPixel(bmp.getPixel(x0, y0))
+                val e10 = decodeTerrariumPixel(bmp.getPixel(x1, y0))
+                val e01 = decodeTerrariumPixel(bmp.getPixel(x0, y1))
+                val e11 = decodeTerrariumPixel(bmp.getPixel(x1, y1))
+
+                val top = e00 + (e10 - e00) * dx
+                val bot = e01 + (e11 - e01) * dx
+                return top + (bot - top) * dy
+            }
+
+            for (r in 0 until targetSize) {
+                val fracY = r.toDouble() / (targetSize - 1).coerceAtLeast(1)
+                val lat = bounds.maxLat - fracY * (bounds.maxLat - bounds.minLat)
+                for (c in 0 until targetSize) {
+                    val fracX = c.toDouble() / (targetSize - 1).coerceAtLeast(1)
+                    val lon = bounds.minLon + fracX * (bounds.maxLon - bounds.minLon)
+                    val elev = sampleElevation(lat, lon)
+                    if (elev.isFinite()) {
+                        values[r * targetSize + c] = elev
+                        if (elev < minV) minV = elev
+                        if (elev > maxV) maxV = elev
+                    } else {
+                        values[r * targetSize + c] = Float.NaN
+                        missingCount++
+                    }
+                }
+            }
+        } finally {
+            tiles.values.forEach { if (!it.isRecycled) it.recycle() }
+        }
 
         val totalCells = targetSize * targetSize
         if (missingCount > totalCells * 0.05 || !minV.isFinite() || !maxV.isFinite()) {
@@ -398,7 +411,7 @@ class DemRemoteDataSource {
         }
 
         // Approximate Web Mercator ground resolution per pixel at center latitude
-        val resMeters = (156543.03392 * cos(Math.toRadians(bounds.centerLat))) / 2.0.pow(zoom)
+        val resMeters = (156543.03392 * cos(Math.toRadians(bounds.centerLat))) / 2.0.pow(activeZoom)
         return ScalarGrid(
             rows = targetSize,
             cols = targetSize,

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Terrain
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -39,7 +40,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,11 +57,14 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.SurveyProjectSummary
 import com.example.ui.components.LtrMonoText
 import com.example.ui.components.ModeBadge
+import com.example.ui.components.glassSheen
+import com.example.ui.components.reticleCorners
 import com.example.ui.components.topographicBackdrop
 import com.example.ui.theme.AmberCaution
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.CopperPrimary
 import com.example.ui.theme.CopperPrimaryBright
+import com.example.ui.theme.CoralAlert
 import com.example.ui.theme.CyanSecondary
 import com.example.ui.theme.EmeraldValid
 import com.example.ui.theme.SlateSurface
@@ -73,6 +82,8 @@ fun ProjectsScreen(
     onOpenGuide: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var pendingDeleteProject by remember { mutableStateOf<SurveyProjectSummary?>(null) }
+
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -96,6 +107,8 @@ fun ProjectsScreen(
                             lineColor = CyanSecondary.copy(alpha = 0.08f),
                             glowColor = CopperPrimary.copy(alpha = 0.14f)
                         )
+                        .glassSheen(accentGlow = CyanSecondary.copy(alpha = 0.09f), secondaryGlow = CopperPrimary.copy(alpha = 0.09f))
+                        .reticleCorners(color = CyanSecondary.copy(alpha = 0.45f), cornerLength = 12.dp)
                         .padding(18.dp)
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -286,10 +299,51 @@ fun ProjectsScreen(
                     project = project,
                     isSelected = isSelected,
                     onClick = { onOpenProject(project.id) },
-                    onDelete = { onDeleteProject(project.id) }
+                    onDelete = { pendingDeleteProject = project }
                 )
             }
         }
+    }
+
+    pendingDeleteProject?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteProject = null },
+            containerColor = SlateSurfaceHigh,
+            title = {
+                Text(
+                    text = "حذف پروژه؟",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            },
+            text = {
+                Text(
+                    text = "پروژه «${target.name}» همراه با تمام بازبینی‌ها و گزارش‌های میدانی آن به‌طور دائم حذف خواهد شد.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteProject = null },
+                    modifier = Modifier.testTag("cancel_delete_project_button")
+                ) {
+                    Text("انصراف", color = CyanSecondary)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteProject = null
+                        onDeleteProject(target.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CoralAlert),
+                    modifier = Modifier.testTag("confirm_delete_project_button")
+                ) {
+                    Text("حذف قطعی", color = MaterialTheme.colorScheme.onError)
+                }
+            }
+        )
     }
 }
 

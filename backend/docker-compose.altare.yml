@@ -1,0 +1,90 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: zeminegar-backend
+    restart: unless-stopped
+    env_file:
+      - path: .env.altare
+        required: true
+    environment:
+      PORT: "8000"
+      DATABASE_URL: ${DATABASE_URL:-sqlite:////data/zeminegar.db}
+      SQLITE_BUSY_TIMEOUT_MS: ${SQLITE_BUSY_TIMEOUT_MS:-15000}
+      S2_GRID_SIZE: ${S2_GRID_SIZE:-96}
+      INSAR_GRID_SIZE: ${INSAR_GRID_SIZE:-64}
+      TARGET_GRID_SIZE: ${TARGET_GRID_SIZE:-96}
+      MAX_AOI_WIDTH_METERS: ${MAX_AOI_WIDTH_METERS:-10000}
+      GDAL_CACHEMAX: ${GDAL_CACHEMAX:-256}
+      OMP_NUM_THREADS: ${OMP_NUM_THREADS:-2}
+      OPENBLAS_NUM_THREADS: ${OPENBLAS_NUM_THREADS:-2}
+    # No public port mapping: only cloudflared reaches port 8000 over the internal Docker network.
+    expose:
+      - "8000"
+    volumes:
+      - zeminegar_data:/data
+    networks:
+      - zeminegar_net
+    mem_limit: 3072m
+    mem_reservation: 512m
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # حالت سریع بدون نیاز به دامنه یا حساب Cloudflare (آدرس موقت https://*.trycloudflare.com)
+  tunnel-quick:
+    image: cloudflare/cloudflared:latest
+    container_name: zeminegar-tunnel-quick
+    profiles: ["quick"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --url http://backend:8000
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - zeminegar_net
+    mem_limit: 192m
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+  # حالت دائمی با دامنه شخصی (TUNNEL_TOKEN داخل .env.altare)
+  tunnel-named:
+    image: cloudflare/cloudflared:latest
+    container_name: zeminegar-tunnel-named
+    profiles: ["named"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - zeminegar_net
+    mem_limit: 192m
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+volumes:
+  zeminegar_data:
+    name: zeminegar_altare_data
+
+networks:
+  zeminegar_net:
+    name: zeminegar_altare_net
+    driver: bridge

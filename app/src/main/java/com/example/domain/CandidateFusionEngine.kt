@@ -66,24 +66,55 @@ object CandidateFusionEngine {
             } else 0f
 
             val key = "qanat_${chain.id}_${chain.nodeIds.joinToString("_")}"
+            val avgZ = if (chainAnoms.isNotEmpty()) {
+                chainAnoms.map { abs(it.robustZScore) }.average().toFloat()
+            } else 0f
+            val anyNearEdge = chainAnoms.any { it.nearEdge }
             val supporting = mutableListOf(
-                "هم‌راستایی خطی ${chain.nodeIds.size} عارضه هم‌نوع ($chainNodeKindFa) در راستای ${chain.azimuthDeg.toInt()}°",
-                String.format(Locale.US, "فاصله متوسط منظم %.0f متر بین گره‌های زنجیره", chain.meanSpacingMeters)
+                String.format(
+                    Locale.US,
+                    "هم‌راستایی خطی PCA با %d عارضه هم‌نوع ($chainNodeKindFa) در راستای %d° (R² = %.3f)",
+                    chain.nodeIds.size,
+                    chain.azimuthDeg.toInt(),
+                    chain.linearityR2
+                ),
+                String.format(
+                    Locale.US,
+                    "فاصله متوسط منظم %.0f متر (خطای عمود RMS %.1f م، CV %.0f%%)",
+                    chain.meanSpacingMeters,
+                    chain.perpRmsMeters,
+                    chain.spacingCv * 100f
+                )
             )
             val contradicting = mutableListOf<String>()
+            val errorSources = mutableListOf<String>()
+            if (chain.hasInferredGap) {
+                contradicting.add("یک حفره میانی در زنجیره دیده نمی‌شود (احتمال پرشدگی یا تخریب یک میله).")
+                errorSources.add("شکاف میانی استنباط‌شده در زنجیره قنات")
+            }
             if (survey.summary.resolutionMeters > 18.0) {
-                contradicting.add(
-                    String.format(
-                        Locale.US,
-                        "تفکیک پایه DEM حدود %.0f متر است و ممکن است میله‌های کوچک را ادغام یا جابه‌جا نشان دهد.",
-                        survey.summary.resolutionMeters
-                    )
+                val msg = String.format(
+                    Locale.US,
+                    "تفکیک پایه DEM حدود %.0f متر است و ممکن است میله‌های کوچک را ادغام یا جابه‌جا نشان دهد.",
+                    survey.summary.resolutionMeters
                 )
+                contradicting.add(msg)
+                errorSources.add(String.format(Locale.US, "محدودیت تفکیک فضایی DEM (~%.0f متر)", survey.summary.resolutionMeters))
+            }
+            if (survey.summary.crossValidationRmse != null && survey.summary.crossValidationRmse > 6.0) {
+                errorSources.add(String.format(Locale.US, "خطای راستی‌آزمایی ارتفاعی (RMSE %.1f متر)", survey.summary.crossValidationRmse))
             }
             if (!chainStable) {
                 contradicting.add("بخشی از گره‌های خط با تغییر شعاع فیلتر ناپایدار می‌شوند.")
+                errorSources.add("ناپایداری برخی گره‌ها در تغییر مقیاس فیلتر")
+            }
+            if (anyNearEdge) {
+                errorSources.add("نزدیکی بخشی از گره‌ها به لبه کادر اسکن")
             }
             val alts = findAlternativeExplanations(lat, lon, osm)
+            if (alts.isNotEmpty()) {
+                errorSources.add("هم‌جواری با عارضه ثبت‌شده در OpenStreetMap")
+            }
             val s2Smtv = survey.remoteLayers["s2_smtv"]?.let { sampleGridAtLatLon(it.grid, lat, lon) }
             val s2Ndmi = survey.remoteLayers["s2_ndmi"]?.let { sampleGridAtLatLon(it.grid, lat, lon) }
             val insarVel = survey.remoteLayers["insar_velocity"]?.let { sampleGridAtLatLon(it.grid, lat, lon) }
@@ -97,11 +128,27 @@ object CandidateFusionEngine {
             }
             if (survey.remoteLayers.isEmpty() && !externalServerConnected) {
                 contradicting.add("لایه‌های Sentinel-2، InSAR و تصاویر تاریخی هنوز دریافت نشده‌اند (بدون داده).")
+                errorSources.add("عدم دسترسی به لایه‌های تکمیلی Sentinel-2 و InSAR")
             }
 
+            var conf = 34
+            conf += ((chain.nodeIds.size - 2).coerceIn(0, 5) * 8)
+            conf += if (chain.linearityR2 >= 0.985f) 14 else if (chain.linearityR2 >= 0.96f) 8 else 2
+            conf += (avgZ.coerceIn(0f, 5f) * 3f).toInt()
+            if (chainStable) conf += 10 else conf -= 14
+            if (chain.hasInferredGap) conf -= 8
+            if (anyNearEdge) conf -= 6
+            if (survey.summary.resolutionMeters > 18.0) conf -= 10
+            if (survey.summary.crossValidationRmse != null && survey.summary.crossValidationRmse > 6.0) conf -= 8
+            if (s2Smtv != null && s2Smtv > 0.04f) conf += 10
+            if (insarVel != null && insarVel < -5.0f) conf += 8
+            conf -= alts.size * 10
+            val confidenceScore = conf.coerceIn(10, if (chainStable) 96 else 64)
+
             val grade = when {
-                chain.nodeIds.size >= 4 && alts.isEmpty() && survey.summary.resolutionMeters <= 16.0 && chainStable -> EvidenceGrade.STRONG
-                (chain.nodeIds.size >= 3 && s2Smtv != null && s2Smtv > 0.04f && alts.isEmpty() && chainStable) -> EvidenceGrade.STRONG
+                !chainStable -> if (chain.nodeIds.size >= 3 && alts.size <= 1) EvidenceGrade.MEDIUM else EvidenceGrade.WEAK
+                chain.nodeIds.size >= 4 && alts.isEmpty() && survey.summary.resolutionMeters <= 16.0 && chain.linearityR2 >= 0.96f -> EvidenceGrade.STRONG
+                chain.nodeIds.size >= 3 && s2Smtv != null && s2Smtv > 0.04f && alts.isEmpty() && chain.linearityR2 >= 0.96f -> EvidenceGrade.STRONG
                 chain.nodeIds.size >= 3 && alts.size <= 1 -> EvidenceGrade.MEDIUM
                 else -> EvidenceGrade.WEAK
             }
@@ -126,10 +173,14 @@ object CandidateFusionEngine {
                     supportingEvidence = supporting,
                     contradictingEvidence = contradicting,
                     alternativeExplanations = alts,
-                    uncertaintyNote = "الگوی خطی صرفاً بر اساس DEM سطحی است؛ برای تایید قنات نیازمند بررسی تاریخی یا پیمایش میدانی است.",
+                    uncertaintyNote = "الگوی خطی صرفاً بر اساس DEM سطحی و شاخص هم‌گرایی آماری است؛ برای تایید نهایی قنات نیازمند بررسی تاریخی یا پیمایش میدانی است.",
                     reviewDecision = review?.decision ?: ReviewDecision.PENDING,
                     reviewReason = review?.reason ?: "",
-                    reviewedAt = review?.updatedAt
+                    reviewedAt = review?.updatedAt,
+                    confidenceScore = confidenceScore,
+                    robustZScore = avgZ,
+                    linearityR2 = chain.linearityR2,
+                    errorSources = errorSources
                 )
             )
         }
@@ -140,6 +191,7 @@ object CandidateFusionEngine {
         for (a in analysis.anomalies) {
             if (a.id in nodesInChains) continue
             val svfVal = analysis.svfGrid.get(a.row, a.col)
+            val negOpenVal = analysis.negativeOpennessGrid?.get(a.row, a.col) ?: 90f
             val slopeVal = analysis.slopeGrid.get(a.row, a.col)
             val msrmVal = analysis.msrmGrid.get(a.row, a.col)
             val isSink = a.kind == AnomalyKind.DEPRESSION
@@ -152,20 +204,26 @@ object CandidateFusionEngine {
             val key = "${hypothesis.name.lowercase()}_${a.row}_${a.col}"
             val supporting = ArrayList<String>()
             val contradicting = ArrayList<String>()
+            val errorSources = ArrayList<String>()
 
+            val absZ = abs(a.robustZScore)
             if (isSink) {
-                supporting.add(String.format(Locale.US, "انحراف منفی LRM برابر %.2f %s نسبت به سطح اطراف", a.deviation, unit))
+                supporting.add(String.format(Locale.US, "انحراف منفی LRM برابر %.2f %s (Z = %.1fσ مقاوم)", a.deviation, unit, a.robustZScore))
                 if (a.sinkDepth >= 0.4f) {
                     supporting.add(String.format(Locale.US, "تشخیص گودی بسته با عمق %.2f %s", a.sinkDepth, unit))
                 } else {
                     contradicting.add("گودی بسته مشخصی ندارد (ممکن است فرورفتگی باز یا آبراهه باشد).")
+                    errorSources.add("عدم بسته‌بودن کامل هندسه گودی در تحلیل Priority-Flood")
                 }
                 if (svfVal < 0.90f) {
                     supporting.add(String.format(Locale.US, "کاهش ضریب دید آسمان (SVF = %.2f)", svfVal))
                 }
+                if (negOpenVal < 82f) {
+                    supporting.add(String.format(Locale.US, "کاهش گشودگی منفی در گودی (%.1f°)", negOpenVal))
+                }
             } else {
-                supporting.add(String.format(Locale.US, "برآمدگی موضعی LRM برابر %+.2f %s", a.deviation, unit))
-                if (abs(msrmVal) > abs(a.deviation) * 0.55f) {
+                supporting.add(String.format(Locale.US, "برآمدگی موضعی LRM برابر %+.2f %s (Z = %+.1fσ مقاوم)", a.deviation, unit, a.robustZScore))
+                if (a.msrmAgreement >= 0.55f) {
                     supporting.add(String.format(Locale.US, "تایید در فیلتر چندمقیاسه MSRM (%+.2f %s)", msrmVal, unit))
                 }
                 if (slopeVal >= 4.0f) {
@@ -174,14 +232,23 @@ object CandidateFusionEngine {
             }
 
             if (!a.isStable) {
-                contradicting.add("با تغییر کوچک شعاع فیلتر، این کاندید ناپایدار است (برچسب: ناپایدار).")
+                contradicting.add("با تغییر شعاع فیلتر در مقیاس کوچک‌تر یا بزرگ‌تر، این کاندید ناپایدار است (برچسب: ناپایدار).")
+                errorSources.add("حساسیت شدید به شعاع فیلتر LRM (ناپایدار)")
+            }
+            if (a.nearEdge) {
+                errorSources.add("قرارگیری نزدیک لبه کادر اسکن (افزایش عدم قطعیت همسایگی)")
+            }
+            if (survey.summary.resolutionMeters > 18.0) {
+                errorSources.add(String.format(Locale.US, "محدودیت تفکیک فضایی DEM (~%.0f متر)", survey.summary.resolutionMeters))
             }
             if (survey.summary.crossValidationRmse != null && survey.summary.crossValidationRmse > 6.0) {
                 contradicting.add(String.format(Locale.US, "خطای راستی‌آزمایی ارتفاعی بالاست (RMSE %.1fm).", survey.summary.crossValidationRmse))
+                errorSources.add(String.format(Locale.US, "خطای راستی‌آزمایی ارتفاعی (RMSE %.1f متر)", survey.summary.crossValidationRmse))
             }
             val alts = findAlternativeExplanations(a.lat, a.lon, osm)
             if (alts.isNotEmpty()) {
                 contradicting.add("عارضه مدرن یا طبیعی ثبت‌شده در OpenStreetMap در مجاورت این نقطه قرار دارد.")
+                errorSources.add("تداخل احتمالی با عارضه مدرن/طبیعی OpenStreetMap")
             }
             val s2SmtvPt = survey.remoteLayers["s2_smtv"]?.let { sampleGridAtLatLon(it.grid, a.lat, a.lon) }
             val insarPt = survey.remoteLayers["insar_velocity"]?.let { sampleGridAtLatLon(it.grid, a.lat, a.lon) }
@@ -195,16 +262,20 @@ object CandidateFusionEngine {
             if (s2SmtvPt != null && s2SmtvPt >= 0.05f) {
                 supporting.add(String.format(Locale.US, "ناهنجاری رطوبت خاک لخت Sentinel-2 (%+.2f)", s2SmtvPt))
             }
+            if (survey.remoteLayers.isEmpty() && !externalServerConnected) {
+                errorSources.add("نبود داده‌های چندطیفی Sentinel-2 و نشست InSAR")
+            }
 
+            // Adaptive significance: combine robust Z-score with physical metric relief
             val strongDeviation = if (isMetricElevation) {
-                abs(a.deviation) >= 2.2f
+                abs(a.deviation) >= 2.2f || (absZ >= 3.2f && abs(a.deviation) >= 0.9f)
             } else {
-                abs(a.deviation) >= stdRef * 1.5f
+                abs(a.deviation) >= stdRef * 1.5f || absZ >= 3.2f
             }
             val strongShape = when {
-                isMetricElevation && isSink -> a.sinkDepth >= 0.6f
-                isMetricElevation && !isSink -> slopeVal >= 5.0f
-                else -> abs(msrmVal) > abs(a.deviation) * 0.55f
+                isMetricElevation && isSink -> a.sinkDepth >= 0.6f || (svfVal < 0.88f && negOpenVal < 82f)
+                isMetricElevation && !isSink -> slopeVal >= 5.0f || a.msrmAgreement >= 0.65f
+                else -> a.msrmAgreement >= 0.55f
             }
 
             val strongScore = (if (strongDeviation) 1 else 0) +
@@ -214,11 +285,26 @@ object CandidateFusionEngine {
                 (if (s2SmtvPt != null && s2SmtvPt >= 0.05f) 1 else 0) +
                 (if (alts.isEmpty()) 1 else -1)
 
+            // Unstable candidates are strictly capped at MEDIUM (never STRONG)
             val grade = when {
+                !a.isStable -> if (strongScore >= 1) EvidenceGrade.MEDIUM else EvidenceGrade.WEAK
                 strongScore >= 3 -> EvidenceGrade.STRONG
                 strongScore >= 1 -> EvidenceGrade.MEDIUM
                 else -> EvidenceGrade.WEAK
             }
+
+            var conf = 22
+            conf += (absZ.coerceIn(0f, 5f) * 7f).toInt()
+            if (a.isStable) conf += 16 else conf -= 14
+            if (strongShape) conf += 12
+            if (a.msrmAgreement >= 0.55f) conf += 6
+            if (isSink && insarPt != null && insarPt <= -5.0f) conf += 12
+            if (s2SmtvPt != null && s2SmtvPt >= 0.05f) conf += 10
+            if (a.nearEdge) conf -= 8
+            if (survey.summary.resolutionMeters > 18.0) conf -= 8
+            if (survey.summary.crossValidationRmse != null && survey.summary.crossValidationRmse > 6.0) conf -= 8
+            conf -= alts.size * 12
+            val confidenceScore = conf.coerceIn(8, if (a.isStable) 94 else 62)
 
             val review = reviews[key]
             candidates.add(
@@ -240,10 +326,14 @@ object CandidateFusionEngine {
                     supportingEvidence = supporting,
                     contradictingEvidence = contradicting,
                     alternativeExplanations = alts,
-                    uncertaintyNote = "این کاندید یک پیشنهاد اولویت‌بندی‌شده برای بازدید میدانی است و جایگزین برداشت ژئوفیزیک (ERT/GPR) نیست.",
+                    uncertaintyNote = "این کاندید یک پیشنهاد اولویت‌بندی‌شده بر پایه شاخص‌های آماری سطحی است و جایگزین برداشت ژئوفیزیک (ERT/GPR) نیست.",
                     reviewDecision = review?.decision ?: ReviewDecision.PENDING,
                     reviewReason = review?.reason ?: "",
-                    reviewedAt = review?.updatedAt
+                    reviewedAt = review?.updatedAt,
+                    confidenceScore = confidenceScore,
+                    robustZScore = a.robustZScore,
+                    linearityR2 = null,
+                    errorSources = errorSources
                 )
             )
         }
@@ -415,7 +505,13 @@ object CandidateFusionEngine {
         val seenKinds = HashSet<String>()
         for (f in osm) {
             val d = haversineMeters(lat, lon, f.lat, f.lon)
-            if (d <= 95.0 && seenKinds.add(f.kind)) {
+            val thresholdMeters = when (f.kind) {
+                "building", "historic" -> 70.0
+                "road", "waterway" -> 85.0
+                "farmland", "quarry" -> 130.0
+                else -> 95.0
+            }
+            if (d <= thresholdMeters && seenKinds.add(f.kind)) {
                 val nm = if (f.name.isNotBlank()) " (${f.name})" else ""
                 val centroidNote = if (f.kind == "farmland" || f.kind == "quarry") " از مرکز پلیگون" else ""
                 found.add(String.format(Locale.US, "نزدیکی به %s%s در فاصله ~%.0f متر%s", f.labelFa, nm, d, centroidNote))

@@ -1,25 +1,44 @@
 package com.example.ui.components
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import android.view.View
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.model.BookmarkedPoint
 import com.example.data.model.EvidenceGrade
@@ -29,11 +48,14 @@ import com.example.data.model.MapBasemap
 import com.example.data.model.OsmContextFeature
 import com.example.data.model.QanatChain
 import com.example.data.model.ScreeningCandidate
+import com.example.data.remote.MapProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class CameraCommand(
     val seq: Long,
@@ -102,6 +124,12 @@ private class ZeminJsBridge(
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun MapLibre3DView(
+    provider: MapProvider = MapProvider.FREE_MAPLIBRE,
+    googleMapsApiKey: String = "",
+    initialLat: Double,
+    initialLon: Double,
+    initialZoom: Double,
+    initialPitch: Double,
     basemap: MapBasemap,
     is3DTerrainEnabled: Boolean,
     terrainExaggeration: Float,
@@ -137,8 +165,24 @@ fun MapLibre3DView(
     val latestOnCandidate by rememberUpdatedState(onCandidateClick)
     val latestOnBookmark by rememberUpdatedState(onBookmarkClick)
 
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var isJsReady by remember { mutableStateOf(false) }
+    val useGoogle = provider == MapProvider.GOOGLE_MAPS && googleMapsApiKey.isNotBlank()
+    val engineKey = if (useGoogle) "GMAP:${googleMapsApiKey.hashCode()}" else "MAPLIBRE"
+
+    var webViewRef by remember(engineKey) { mutableStateOf<WebView?>(null) }
+    var isJsReady by remember(engineKey) { mutableStateOf(false) }
+
+    // Watchdog: fall back automatically to native 2D tile canvas if WebGL/CDN/API never initializes
+    LaunchedEffect(engineKey, isJsReady) {
+        if (!isJsReady) {
+            delay(if (useGoogle) 10000L else 7000L)
+            if (!isJsReady) {
+                latestOnError(
+                    if (useGoogle) "زمان بارگذاری Google Maps تمام شد؛ کلید API یا اتصال اینترنت را بررسی کنید."
+                    else "3D WebGL map load timeout"
+                )
+            }
+        }
+    }
 
     // Pre-encode scientific raster overlay off the main thread only when the bitmap changes
     var overlayDataUrl by remember { mutableStateOf<String?>(null) }
@@ -302,7 +346,7 @@ fun MapLibre3DView(
         execJs("window.ZeminMap && window.ZeminMap.setBookmarks(${JSONObject.quote(arr.toString())});")
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(engineKey) {
         onDispose {
             webViewRef?.apply {
                 stopLoading()
@@ -313,43 +357,114 @@ fun MapLibre3DView(
         }
     }
 
-    AndroidView(
-        factory = { ctx ->
-            val handler = Handler(Looper.getMainLooper())
-            WebView(ctx).apply {
-                setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                setBackgroundColor(0xFF050A11.toInt())
-                settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                    cacheMode = WebSettings.LOAD_DEFAULT
-                    mediaPlaybackRequiresUserGesture = true
-                }
-                webChromeClient = WebChromeClient()
-                webViewClient = WebViewClient()
-                addJavascriptInterface(
-                    ZeminJsBridge(
-                        mainHandler = handler,
-                        onReady = {
-                            isJsReady = true
-                            latestOnReady()
-                        },
-                        onError = { latestOnError(it) },
-                        onTap = { lat, lon -> latestOnTap(lat, lon) },
-                        onLongPress = { lat, lon -> latestOnLongPress(lat, lon) },
-                        onCamera = { lat, lon, z, p, b -> latestOnCamera(lat, lon, z, p, b) },
-                        onCandidateClick = { latestOnCandidate(it) },
-                        onBookmarkClick = { latestOnBookmark(it) }
-                    ),
-                    "ZeminBridge"
+    Box(modifier = modifier.background(Color(0xFF0D1A2A))) {
+        key(engineKey) {
+            AndroidView(
+                factory = { ctx ->
+                    val handler = Handler(Looper.getMainLooper())
+                    val readyFlag = AtomicBoolean(false)
+                    val assetName = if (useGoogle) "google_maps_3d.html" else "maplibre_3d.html"
+                    val htmlTemplate = runCatching {
+                        ctx.assets.open(assetName).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    }.getOrNull()
+                    val html = htmlTemplate
+                        ?.replace("__GOOGLE_MAPS_API_KEY__", Uri.encode(googleMapsApiKey.trim()))
+                        ?.replace("__INIT_LAT__", initialLat.toString())
+                        ?.replace("__INIT_LON__", initialLon.toString())
+                        ?.replace("__INIT_ZOOM__", initialZoom.toString())
+                        ?.replace("__INIT_PITCH__", initialPitch.toString())
+
+                    WebView(ctx).apply {
+                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                        setBackgroundColor(0xFF0D1A2A.toInt())
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            javaScriptCanOpenWindowsAutomatically = false
+                            allowFileAccess = false
+                            allowContentAccess = false
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            cacheMode = WebSettings.LOAD_DEFAULT
+                            mediaPlaybackRequiresUserGesture = true
+                        }
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
+                                if (!readyFlag.get() && msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                    val text = msg.message().orEmpty().lowercase()
+                                    if (text.contains("webgl") || text.contains("securityerror") || text.contains("worker") || text.contains("maplibregl") || text.contains("invalidkeymaperror") || text.contains("apinotactivatedmaperror")) {
+                                        handler.post { latestOnError(msg.message().orEmpty()) }
+                                    }
+                                }
+                                return super.onConsoleMessage(msg)
+                            }
+                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                val targetUri = request?.url ?: return true
+                                val scheme = targetUri.scheme?.lowercase().orEmpty()
+                                if (scheme == "https") {
+                                    runCatching {
+                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, targetUri))
+                                    }
+                                }
+                                // Never let external links replace the interactive map WebView
+                                return true
+                            }
+
+                            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    handler.post { latestOnError("WebView renderer stopped; switching to native map") }
+                                    return true
+                                }
+                                return super.onRenderProcessGone(view, detail)
+                            }
+                        }
+                        addJavascriptInterface(
+                            ZeminJsBridge(
+                                mainHandler = handler,
+                                onReady = {
+                                    readyFlag.set(true)
+                                    isJsReady = true
+                                    latestOnReady()
+                                },
+                                onError = { latestOnError(it) },
+                                onTap = { lat, lon -> latestOnTap(lat, lon) },
+                                onLongPress = { lat, lon -> latestOnLongPress(lat, lon) },
+                                onCamera = { lat, lon, z, p, b -> latestOnCamera(lat, lon, z, p, b) },
+                                onCandidateClick = { latestOnCandidate(it) },
+                                onBookmarkClick = { latestOnBookmark(it) }
+                            ),
+                            "ZeminBridge"
+                        )
+                        if (html != null) {
+                            loadDataWithBaseURL("https://zeminegar.app/", html, "text/html", "utf-8", null)
+                        } else {
+                            handler.post { latestOnError("Missing $assetName asset") }
+                        }
+                        webViewRef = this
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        if (!isJsReady) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                CircularProgressIndicator(
+                    color = Color(0xFF00CEFF),
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(30.dp)
                 )
-                loadUrl("file:///android_asset/maplibre_3d.html")
-                webViewRef = this
+                Text(
+                    text = if (useGoogle) "در حال بارگذاری Google Maps…" else "در حال بارگذاری نقشه سه‌بعدی…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFD0DCE8)
+                )
             }
-        },
-        modifier = modifier
-    )
+        }
+    }
 }

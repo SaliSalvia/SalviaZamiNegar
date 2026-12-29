@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Terrain
 import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -98,6 +99,8 @@ import com.example.ui.components.FallbackTileMapCanvas
 import com.example.ui.components.LtrMonoText
 import com.example.ui.components.MapLibre3DView
 import com.example.ui.components.ModeBadge
+import com.example.ui.components.glassSheen
+import com.example.ui.components.reticleCorners
 import com.example.ui.theme.AmberCaution
 import com.example.ui.theme.CopperPrimary
 import com.example.ui.theme.CopperPrimaryBright
@@ -147,6 +150,8 @@ fun MapExplorerScreen(
     onOpenBookmarksSheet: () -> Unit,
     onBookmarkMarkerClick: (BookmarkedPoint) -> Unit,
     onOpenCandidateCard: (String) -> Unit,
+    onOpenMapApiSettings: () -> Unit,
+    onSwitchToFreeMap: () -> Unit,
     onOpenServerSettings: () -> Unit,
     onScanCurrentCenter: () -> Unit,
     onOpenManualScanSheet: () -> Unit,
@@ -245,6 +250,12 @@ fun MapExplorerScreen(
         // Primary: Free real 3D WebGL terrain map (MapLibre GL JS + Esri Satellite + AWS Terrarium DEM)
         if (!state.mapLibreFailed) {
             MapLibre3DView(
+                provider = state.mapApiConfig.provider,
+                googleMapsApiKey = state.mapApiConfig.googleMapsApiKey,
+                initialLat = state.mapCenterLat,
+                initialLon = state.mapCenterLon,
+                initialZoom = zoom.toDouble(),
+                initialPitch = state.mapPitch.toDouble(),
                 basemap = state.mapBasemap,
                 is3DTerrainEnabled = state.is3DTerrainEnabled,
                 terrainExaggeration = state.terrainExaggeration,
@@ -347,10 +358,11 @@ fun MapExplorerScreen(
             }
 
             if (state.mapLibreFailed) {
+                val gmapErr = state.mapApiConfig.useGoogleMaps
                 Surface(
-                    color = AmberCaution.copy(alpha = 0.16f),
+                    color = (if (gmapErr) CoralAlert else AmberCaution).copy(alpha = 0.16f),
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.6.dp, AmberCaution.copy(alpha = 0.5f)),
+                    border = BorderStroke(0.6.dp, (if (gmapErr) CoralAlert else AmberCaution).copy(alpha = 0.5f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -359,15 +371,29 @@ fun MapExplorerScreen(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = "حالت پشتیبان دوبعدی فعال است (عدم دسترسی به WebGL/CDN)",
+                            text = if (gmapErr) {
+                                state.mapEngineError?.ifBlank { "خطای کلید Google Maps — کلید را بررسی کنید." }
+                                    ?: "خطای کلید Google Maps — کلید را بررسی کنید."
+                            } else {
+                                "حالت پشتیبان دوبعدی فعال است (عدم دسترسی به WebGL/CDN)"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = AmberCaution,
+                            color = if (gmapErr) CoralAlert else AmberCaution,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(onClick = onRetryMapLibre3D) {
-                            Icon(Icons.Rounded.Refresh, null, tint = AmberCaution, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("تلاش ۳بعدی", color = AmberCaution, style = MaterialTheme.typography.labelSmall)
+                        if (gmapErr) {
+                            TextButton(onClick = onOpenMapApiSettings) {
+                                Text("ویرایش کلید", color = CoralAlert, style = MaterialTheme.typography.labelSmall)
+                            }
+                            TextButton(onClick = onSwitchToFreeMap) {
+                                Text("رایگان", color = CyanSecondary, style = MaterialTheme.typography.labelSmall)
+                            }
+                        } else {
+                            TextButton(onClick = onRetryMapLibre3D) {
+                                Icon(Icons.Rounded.Refresh, null, tint = AmberCaution, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("تلاش ۳بعدی", color = AmberCaution, style = MaterialTheme.typography.labelSmall)
+                            }
                         }
                     }
                 }
@@ -504,13 +530,15 @@ fun MapExplorerScreen(
                     iconModifier = Modifier.rotate(-state.mapBearing)
                 )
 
-                MapFloatingButton(
-                    icon = Icons.Rounded.Terrain,
-                    contentDesc = "اغراق ارتفاع ۳بعدی",
-                    tint = if (showTerrainSlider) CopperPrimaryBright else CyanSecondary,
-                    onClick = { showTerrainSlider = !showTerrainSlider },
-                    tag = "terrain_exaggeration_button"
-                )
+                if (!state.mapApiConfig.useGoogleMaps) {
+                    MapFloatingButton(
+                        icon = Icons.Rounded.Terrain,
+                        contentDesc = "اغراق ارتفاع ۳بعدی",
+                        tint = if (showTerrainSlider) CopperPrimaryBright else CyanSecondary,
+                        onClick = { showTerrainSlider = !showTerrainSlider },
+                        tag = "terrain_exaggeration_button"
+                    )
+                }
             }
 
             MapFloatingButton(
@@ -555,6 +583,14 @@ fun MapExplorerScreen(
             )
             MapFloatingButton(Icons.Rounded.EditLocationAlt, "ورود مختصات دستی", tint = CyanSecondary, onClick = onOpenManualScanSheet, tag = "open_manual_coords_button")
             MapFloatingButton(
+                icon = Icons.Rounded.VpnKey,
+                contentDesc = "کلید نقشه (Maps API)",
+                tint = if (state.mapApiConfig.useGoogleMaps) EmeraldValid else CopperPrimaryBright,
+                containerColor = if (state.mapApiConfig.useGoogleMaps) EmeraldValid.copy(alpha = 0.18f) else SlateSurface.copy(alpha = 0.92f),
+                onClick = onOpenMapApiSettings,
+                tag = "open_map_api_settings_button"
+            )
+            MapFloatingButton(
                 icon = if (state.serverConfig.isConfigured) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
                 contentDesc = "تنظیمات سرور پردازش",
                 tint = if (state.serverConfig.isConfigured) EmeraldValid else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -565,7 +601,7 @@ fun MapExplorerScreen(
 
         // Optional inline terrain exaggeration popover
         AnimatedVisibility(
-            visible = showTerrainSlider && !state.mapLibreFailed,
+            visible = showTerrainSlider && !state.mapLibreFailed && !state.mapApiConfig.useGoogleMaps,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -655,14 +691,17 @@ fun MapExplorerScreen(
 
                 else -> {
                     Surface(
-                        color = SlateSurface.copy(alpha = 0.94f),
+                        color = SlateSurface.copy(alpha = 0.88f),
                         shape = RoundedCornerShape(20.dp),
-                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline),
+                        border = BorderStroke(0.8.dp, CyanSecondary.copy(alpha = 0.34f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(7.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            modifier = Modifier
+                                .glassSheen(accentGlow = CyanSecondary.copy(alpha = 0.08f), secondaryGlow = CopperPrimary.copy(alpha = 0.06f))
+                                .reticleCorners(color = CyanSecondary.copy(alpha = 0.38f), cornerLength = 10.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
                         ) {
                             val survey = state.selectedSurvey
                             if (survey != null && analysis != null) {
@@ -700,7 +739,7 @@ fun MapExplorerScreen(
                                             FilterChip(
                                                 selected = state.activeCandidateKey == cand.key,
                                                 onClick = { onOpenCandidateCard(cand.key) },
-                                                label = { Text("#${cand.numericId} ${cand.hypothesis.shortFa} · ${cand.grade.labelFa}", color = col) },
+                                                label = { Text("#${cand.numericId} ${cand.hypothesis.shortFa} · ${cand.confidenceScore}%", color = col) },
                                                 modifier = Modifier.testTag("map_candidate_chip_${cand.numericId}")
                                             )
                                         }
@@ -742,7 +781,11 @@ fun MapExplorerScreen(
                             }
 
                             Text(
-                                text = "MapLibre 3D · Esri · OpenTopoMap · AWS Terrarium · Nominatim (رایگان و بدون کلید API)",
+                                text = if (state.mapApiConfig.useGoogleMaps) {
+                                    "Google Maps (کلید شخصی فعال) · AWS Terrarium DEM · Nominatim"
+                                } else {
+                                    "MapLibre 3D · Esri · OpenTopoMap · AWS Terrarium · Nominatim (رایگان)"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
                             )
@@ -759,7 +802,7 @@ private fun MapFloatingButton(
     icon: ImageVector,
     contentDesc: String,
     tint: Color = MaterialTheme.colorScheme.onSurface,
-    containerColor: Color = SlateSurface.copy(alpha = 0.92f),
+    containerColor: Color = SlateSurface.copy(alpha = 0.84f),
     onClick: () -> Unit,
     tag: String,
     iconModifier: Modifier = Modifier
@@ -767,7 +810,7 @@ private fun MapFloatingButton(
     Surface(
         color = containerColor,
         shape = CircleShape,
-        border = BorderStroke(0.8.dp, SlateOutline.copy(alpha = 0.8f))
+        border = BorderStroke(0.9.dp, CyanSecondary.copy(alpha = 0.28f))
     ) {
         IconButton(onClick = onClick, modifier = Modifier.testTag(tag)) {
             Icon(imageVector = icon, contentDescription = contentDesc, tint = tint, modifier = iconModifier.size(20.dp))

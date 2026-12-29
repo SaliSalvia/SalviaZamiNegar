@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="fa">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+  <title>ZeminNegar Google Maps</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0d1a2a;
+      touch-action: none;
+      -webkit-user-select: none;
+      user-select: none;
+      font-family: sans-serif;
+    }
+    #map {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <script>
+    (function () {
+      const bridge = window.ZeminBridge || {
+        onMapReady: function () {},
+        onMapError: function () {},
+        onMapTap: function () {},
+        onMapLongPress: function () {},
+        onCameraChanged: function () {},
+        onCandidateClick: function () {},
+        onBookmarkClick: function () {}
+      };
+
+      function parseNum(raw, fallback) {
+        const n = Number(raw);
+        return (isFinite(n) && !isNaN(n)) ? n : fallback;
+      }
+
+      const apiKey = '__GOOGLE_MAPS_API_KEY__';
+      const initLat = parseNum('__INIT_LAT__', 33.9688);
+      const initLon = parseNum('__INIT_LON__', 51.4048);
+      const initZoom = Math.round(parseNum('__INIT_ZOOM__', 15));
+      const initPitch = parseNum('__INIT_PITCH__', 45);
+
+      let map = null;
+      let mapReady = false;
+      let pendingCalls = [];
+      let currentBasemap = 'HYBRID';
+      let currentOverlay = null;
+      let surveyPolyline = null;
+      let drawPoly = null;
+      let drawLine = null;
+      let vertexMarkers = [];
+      let selectedMarker = null;
+      let candidateMarkers = [];
+      let qanatLines = [];
+      let osmMarkers = [];
+      let bookmarkMarkers = [];
+      let cameraTimer = null;
+      let lastMarkerClick = 0;
+
+      function mapTypeFor(mode) {
+        if (mode === 'SATELLITE') return 'satellite';
+        if (mode === 'TOPOGRAPHIC') return 'terrain';
+        return 'hybrid';
+      }
+
+      function emitCamera() {
+        if (!map) return;
+        const c = map.getCenter();
+        if (!c) return;
+        const z = map.getZoom() || initZoom;
+        const tilt = map.getTilt ? (map.getTilt() || 0) : 0;
+        const heading = map.getHeading ? (map.getHeading() || 0) : 0;
+        bridge.onCameraChanged(c.lat(), c.lng(), z, tilt, heading);
+      }
+
+      function whenReady(fn) {
+        if (mapReady && map) {
+          try { fn(); } catch (e) {}
+        } else {
+          pendingCalls.push(fn);
+        }
+      }
+
+      function clearMarkers(list) {
+        for (let i = 0; i < list.length; i++) {
+          list[i].setMap(null);
+        }
+        list.length = 0;
+      }
+
+      // Triggered automatically by Google Maps JS API if key is invalid, restricted, or billing disabled
+      window.gm_authFailure = function () {
+        bridge.onMapError('AUTH_FAILURE: کلید Google Maps نامعتبر است یا Maps JavaScript API / Billing فعال نیست.');
+      };
+
+      window.__initZeminGMap = function () {
+        try {
+          if (!window.google || !window.google.maps) {
+            bridge.onMapError('بارگذاری کتابخانه Google Maps ناموفق بود.');
+            return;
+          }
+
+          map = new google.maps.Map(document.getElementById('map'), {
+            center: { lat: initLat, lng: initLon },
+            zoom: Math.max(2, Math.min(21, initZoom)),
+            tilt: initPitch >= 20 ? 45 : 0,
+            heading: 0,
+            mapTypeId: mapTypeFor(currentBasemap),
+            disableDefaultUI: true,
+            gestureHandling: 'greedy',
+            rotateControl: false,
+            clickableIcons: false,
+            backgroundColor: '#0d1a2a'
+          });
+
+          map.addListener('idle', function () {
+            if (cameraTimer) { clearTimeout(cameraTimer); cameraTimer = null; }
+            emitCamera();
+          });
+
+          map.addListener('center_changed', function () {
+            if (cameraTimer) return;
+            cameraTimer = setTimeout(function () {
+              cameraTimer = null;
+              emitCamera();
+            }, 120);
+          });
+
+          map.addListener('click', function (ev) {
+            if (Date.now() - lastMarkerClick < 450) return;
+            if (!ev || !ev.latLng) return;
+            bridge.onMapTap(ev.latLng.lat(), ev.latLng.lng());
+          });
+
+          // Touch long-press detection for bookmarking
+          let lpTimer = null;
+          let lpStart = null;
+          let overlayHelper = new google.maps.OverlayView();
+          overlayHelper.onAdd = function () {};
+          overlayHelper.draw = function () {};
+          overlayHelper.onRemove = function () {};
+          overlayHelper.setMap(map);
+
+          const div = map.getDiv();
+          div.addEventListener('touchstart', function (ev) {
+            if (ev.touches.length !== 1) {
+              if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+              return;
+            }
+            const t = ev.touches[0];
+            lpStart = { x: t.clientX, y: t.clientY };
+            lpTimer = setTimeout(function () {
+              lpTimer = null;
+              try {
+                const proj = overlayHelper.getProjection();
+                if (!proj) return;
+                const rect = div.getBoundingClientRect();
+                const ll = proj.fromContainerPixelToLatLng(new google.maps.Point(t.clientX - rect.left, t.clientY - rect.top));
+                if (ll) {
+                  lastMarkerClick = Date.now();
+                  bridge.onMapLongPress(ll.lat(), ll.lng());
+                }
+              } catch (e) {}
+            }, 560);
+          }, { passive: true });
+          div.addEventListener('touchmove', function (ev) {
+            if (!lpTimer || !lpStart || ev.touches.length !== 1) {
+              if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+              return;
+            }
+            const t = ev.touches[0];
+            if (Math.hypot(t.clientX - lpStart.x, t.clientY - lpStart.y) > 12) {
+              clearTimeout(lpTimer);
+              lpTimer = null;
+            }
+          }, { passive: true });
+          div.addEventListener('touchend', function () {
+            if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+          }, { passive: true });
+          div.addEventListener('touchcancel', function () {
+            if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+          }, { passive: true });
+
+          mapReady = true;
+          for (let i = 0; i < pendingCalls.length; i++) {
+            try { pendingCalls[i](); } catch (e) {}
+          }
+          pendingCalls = [];
+          emitCamera();
+          bridge.onMapReady();
+        } catch (err) {
+          bridge.onMapError(String(err && err.message ? err.message : err));
+        }
+      };
+
+      window.ZeminMap = {
+        flyTo: function (lat, lon, zoom, pitch, bearing) {
+          whenReady(function () {
+            map.panTo({ lat: lat, lng: lon });
+            if (typeof zoom === 'number' && !isNaN(zoom)) map.setZoom(Math.round(zoom));
+            if (typeof pitch === 'number' && !isNaN(pitch) && map.setTilt) {
+              map.setTilt(pitch >= 20 ? 45 : 0);
+            }
+            if (typeof bearing === 'number' && !isNaN(bearing) && map.setHeading) {
+              map.setHeading(bearing);
+            }
+          });
+        },
+        setBasemap: function (mode) {
+          currentBasemap = mode;
+          whenReady(function () {
+            map.setMapTypeId(mapTypeFor(mode));
+          });
+        },
+        setTerrain: function (enabled) {
+          whenReady(function () {
+            if (map.setTilt) map.setTilt(enabled ? 45 : 0);
+          });
+        },
+        setPitch: function (pitch) {
+          whenReady(function () {
+            if (map.setTilt) map.setTilt(pitch >= 20 ? 45 : 0);
+          });
+        },
+        resetNorth: function () {
+          whenReady(function () {
+            if (map.setHeading) map.setHeading(0);
+          });
+        },
+        zoomBy: function (delta) {
+          whenReady(function () {
+            map.setZoom(Math.max(2, Math.min(21, (map.getZoom() || initZoom) + delta)));
+          });
+        },
+        setRasterOverlay: function (dataUrl, minLat, maxLat, minLon, maxLon, opacity, visible) {
+          whenReady(function () {
+            if (currentOverlay) {
+              currentOverlay.setMap(null);
+              currentOverlay = null;
+            }
+            if (!visible || !dataUrl) return;
+            const bounds = { north: maxLat, south: minLat, east: maxLon, west: minLon };
+            currentOverlay = new google.maps.GroundOverlay(dataUrl, bounds, {
+              opacity: Math.max(0.05, Math.min(1, opacity || 0.6)),
+              clickable: false
+            });
+            currentOverlay.setMap(map);
+          });
+        },
+        setSurveyOutline: function (coordsJson, visible) {
+          whenReady(function () {
+            if (surveyPolyline) { surveyPolyline.setMap(null); surveyPolyline = null; }
+            if (!visible) return;
+            const ring = JSON.parse(coordsJson || '[]');
+            if (ring.length < 2) return;
+            surveyPolyline = new google.maps.Polyline({
+              path: ring.map(function (p) { return { lat: p[1], lng: p[0] }; }),
+              strokeColor: '#00ceff',
+              strokeOpacity: 0.9,
+              strokeWeight: 2.5,
+              clickable: false,
+              map: map
+            });
+          });
+        },
+        setPolygonPoints: function (coordsJson, isClosed) {
+          whenReady(function () {
+            clearMarkers(vertexMarkers);
+            if (drawPoly) { drawPoly.setMap(null); drawPoly = null; }
+            if (drawLine) { drawLine.setMap(null); drawLine = null; }
+            const pts = JSON.parse(coordsJson || '[]');
+            if (pts.length === 0) return;
+            const path = pts.map(function (p) { return { lat: p[1], lng: p[0] }; });
+            pts.forEach(function (p, idx) {
+              vertexMarkers.push(new google.maps.Marker({
+                position: { lat: p[1], lng: p[0] },
+                map: map,
+                clickable: false,
+                label: { text: String(idx + 1), color: '#ffc478', fontSize: '10px', fontWeight: 'bold' },
+                icon: {
+                  path: google.maps.SymbolPath.CIRCLE,
+                  scale: 10,
+                  fillColor: '#0b131e',
+                  fillOpacity: 0.95,
+                  strokeColor: '#ffc478',
+                  strokeWeight: 2
+                }
+              }));
+            });
+            if (path.length >= 2) {
+              drawLine = new google.maps.Polyline({
+                path: isClosed && path.length >= 3 ? path.concat([path[0]]) : path,
+                strokeColor: '#ffc478',
+                strokeOpacity: 0.95,
+                strokeWeight: 2.6,
+                clickable: false,
+                map: map
+              });
+            }
+            if (path.length >= 3) {
+              drawPoly = new google.maps.Polygon({
+                paths: path,
+                fillColor: '#f09641',
+                fillOpacity: 0.22,
+                strokeWeight: 0,
+                clickable: false,
+                map: map
+              });
+            }
+          });
+        },
+        setSelectedPoint: function (lat, lon, visible) {
+          whenReady(function () {
+            if (!visible) {
+              if (selectedMarker) { selectedMarker.setMap(null); selectedMarker = null; }
+              return;
+            }
+            const pos = { lat: lat, lng: lon };
+            if (!selectedMarker) {
+              selectedMarker = new google.maps.Marker({
+                position: pos,
+                map: map,
+                clickable: false,
+                icon: {
+                  path: google.maps.SymbolPath.CIRCLE,
+                  scale: 8,
+                  fillColor: '#00ceff',
+                  fillOpacity: 0.35,
+                  strokeColor: '#00ceff',
+                  strokeWeight: 2.5
+                }
+              });
+            } else {
+              selectedMarker.setPosition(pos);
+            }
+          });
+        },
+        setCandidates: function (json, visible) {
+          whenReady(function () {
+            clearMarkers(candidateMarkers);
+            if (!visible) return;
+            const list = JSON.parse(json || '[]');
+            list.forEach(function (c) {
+              const m = new google.maps.Marker({
+                position: { lat: c.lat, lng: c.lon },
+                map: map,
+                label: { text: String(c.id), color: '#ffffff', fontSize: '10px', fontWeight: 'bold' },
+                icon: {
+                  path: google.maps.SymbolPath.CIRCLE,
+                  scale: 12,
+                  fillColor: '#060c14',
+                  fillOpacity: 0.92,
+                  strokeColor: c.color,
+                  strokeWeight: 2.5
+                }
+              });
+              m.addListener('click', function () {
+                lastMarkerClick = Date.now();
+                bridge.onCandidateClick(c.key);
+              });
+              candidateMarkers.push(m);
+            });
+          });
+        },
+        setQanatChains: function (json, visible) {
+          whenReady(function () {
+            clearMarkers(qanatLines);
+            if (!visible) return;
+            const chains = JSON.parse(json || '[]');
+            chains.forEach(function (pts) {
+              qanatLines.push(new google.maps.Polyline({
+                path: pts.map(function (p) { return { lat: p[1], lng: p[0] }; }),
+                strokeColor: '#ffc478',
+                strokeOpacity: 0,
+                icons: [{
+                  icon: { path: 'M 0,-1 0,1', strokeOpacity: 1, strokeColor: '#ffc478', scale: 3 },
+                  offset: '0',
+                  repeat: '12px'
+                }],
+                clickable: false,
+                map: map
+              }));
+            });
+          });
+        },
+        setOsmFeatures: function (json, visible) {
+          whenReady(function () {
+            clearMarkers(osmMarkers);
+            if (!visible) return;
+            const items = JSON.parse(json || '[]');
+            items.forEach(function (f) {
+              osmMarkers.push(new google.maps.Marker({
+                position: { lat: f.lat, lng: f.lon },
+                map: map,
+                clickable: false,
+                icon: {
+                  path: google.maps.SymbolPath.CIRCLE,
+                  scale: 4,
+                  fillColor: f.color,
+                  fillOpacity: 0.9,
+                  strokeColor: '#050a11',
+                  strokeWeight: 1
+                }
+              }));
+            });
+          });
+        },
+        setBookmarks: function (json) {
+          whenReady(function () {
+            clearMarkers(bookmarkMarkers);
+            const list = JSON.parse(json || '[]');
+            list.forEach(function (b) {
+              const m = new google.maps.Marker({
+                position: { lat: b.lat, lng: b.lon },
+                map: map,
+                label: { text: '★', color: '#050a11', fontSize: '11px', fontWeight: 'bold' },
+                icon: {
+                  path: google.maps.SymbolPath.CIRCLE,
+                  scale: 11,
+                  fillColor: b.color,
+                  fillOpacity: 1,
+                  strokeColor: '#ffffff',
+                  strokeWeight: 2
+                }
+              });
+              m.addListener('click', function () {
+                lastMarkerClick = Date.now();
+                bridge.onBookmarkClick(Number(b.id));
+              });
+              bookmarkMarkers.push(m);
+            });
+          });
+        }
+      };
+
+      if (!apiKey || apiKey === '__GOOGLE_MAPS_API_KEY__') {
+        bridge.onMapError('کلید Google Maps وارد نشده است.');
+        return;
+      }
+
+      const script = document.createElement('script');
+      script.src = 'https://maps.googleapis.com/maps/api/js?key=' + apiKey + '&language=fa&region=IR&v=weekly&callback=__initZeminGMap';
+      script.async = true;
+      script.defer = true;
+      script.onerror = function () {
+        bridge.onMapError('عدم دسترسی به سرویس Google Maps JS API.');
+      };
+      document.head.appendChild(script);
+    })();
+  </script>
+</body>
+</html>

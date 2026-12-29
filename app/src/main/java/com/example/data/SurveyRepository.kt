@@ -329,6 +329,8 @@ class SurveyRepository(
     }
 
     suspend fun deleteSurvey(id: Long) {
+        reviewDao.deleteReviewsForSurvey(id)
+        reviewDao.deleteReportsForSurvey(id)
         dao.deleteById(id)
     }
 }

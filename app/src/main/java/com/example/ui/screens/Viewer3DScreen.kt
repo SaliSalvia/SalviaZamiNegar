@@ -65,6 +65,8 @@ import com.example.domain.ScientificColormaps
 import com.example.ui.MainUiState
 import com.example.ui.components.LtrMonoText
 import com.example.ui.components.ModeBadge
+import com.example.ui.components.microGridBackdrop
+import com.example.ui.components.reticleCorners
 import com.example.ui.theme.CopperPrimaryBright
 import com.example.ui.theme.CoralAlert
 import com.example.ui.theme.CyanSecondary
@@ -134,7 +136,7 @@ fun Viewer3DScreen(
     val hasSatellite = state.satelliteTexture != null
     var showPointCloudMode by remember(survey.summary.id) { mutableStateOf(hasVoxelPoints) }
     var yawDeg by remember { mutableFloatStateOf(36f) }
-    var pitchDeg by remember { mutableFloatStateOf(28f) }
+    var pitchDeg by remember { mutableFloatStateOf(38f) }
     var sliceFraction by remember { mutableFloatStateOf(1.0f) }
     var heatmapBlend by remember { mutableFloatStateOf(0.55f) }
     var showWireframe by remember { mutableStateOf(false) }
@@ -205,7 +207,7 @@ fun Viewer3DScreen(
                 IconButton(
                     onClick = {
                         yawDeg = 36f
-                        pitchDeg = 28f
+                        pitchDeg = 38f
                         sliceFraction = 1.0f
                     },
                     modifier = Modifier.testTag("reset_3d_camera_button")
@@ -258,24 +260,6 @@ fun Viewer3DScreen(
                         label = { Text("شبکه") }
                     )
                 }
-                FilterChip(
-                    selected = abs(yawDeg - 36f) < 3f && abs(pitchDeg - 28f) < 3f && sliceFraction > 0.98f,
-                    onClick = { yawDeg = 36f; pitchDeg = 28f; sliceFraction = 1.0f },
-                    label = { Text("ایزومتریک") },
-                    modifier = Modifier.testTag("preset_3d_iso")
-                )
-                FilterChip(
-                    selected = pitchDeg > 68f,
-                    onClick = { yawDeg = 0f; pitchDeg = 72f; sliceFraction = 1.0f },
-                    label = { Text("از بالا") },
-                    modifier = Modifier.testTag("preset_3d_top")
-                )
-                FilterChip(
-                    selected = sliceFraction < 0.72f,
-                    onClick = { yawDeg = 18f; pitchDeg = 22f; sliceFraction = 0.58f },
-                    label = { Text("نمای برش") },
-                    modifier = Modifier.testTag("preset_3d_slice")
-                )
             }
         }
 
@@ -297,33 +281,39 @@ fun Viewer3DScreen(
                                     colors = listOf(Color(0xFF102238), SlateVoid)
                                 )
                             )
+                            .microGridBackdrop(lineColor = CyanSecondary.copy(alpha = 0.04f), stepDp = 26.dp)
+                            .reticleCorners(color = CyanSecondary.copy(alpha = 0.58f), cornerLength = 14.dp, strokeWidth = 1.6.dp)
                             .pointerInput(Unit) {
                                 detectDragGestures { change, dragAmount ->
                                     change.consume()
-                                    yawDeg = (yawDeg + dragAmount.x * 0.45f) % 360f
-                                    pitchDeg = (pitchDeg + dragAmount.y * 0.35f).coerceIn(10f, 75f)
+                                    val nextYaw = (yawDeg - dragAmount.x * 0.45f) % 360f
+                                    yawDeg = if (nextYaw < 0f) nextYaw + 360f else nextYaw
+                                    pitchDeg = (pitchDeg + dragAmount.y * 0.42f).coerceIn(5f, 90f)
                                 }
                             }
                             .testTag("viewer_3d_canvas")
                     ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
-                            val cx = size.width / 2f
-                            val cy = size.height * 0.56f
-                            val scale = min(size.width, size.height) * 0.40f
                             val yawRad = yawDeg * PI.toFloat() / 180f
                             val pitchRad = pitchDeg * PI.toFloat() / 180f
                             val cosY = cos(yawRad)
                             val sinY = sin(yawRad)
                             val cosP = cos(pitchRad)
                             val sinP = sin(pitchRad)
+                            val cx = size.width / 2f
+                            val cy = size.height * (0.58f - 0.08f * sinP)
+                            val scale = min(size.width, size.height) * (0.37f - 0.03f * sinP)
 
+                            // Right-handed orbit projection looking from +Y/+Z down toward origin:
+                            // depth increases away from camera (-ry*cosP - rz*sinP) so closer
+                            // peaks and front faces draw ON TOP and scale larger via perspective.
                             fun project(nx: Float, ny: Float, nz: Float): Triple<Offset, Float, Float> {
                                 val rx = nx * cosY - ny * sinY
                                 val ry = nx * sinY + ny * cosY
                                 val rz = nz
                                 val py = ry * sinP - rz * cosP
-                                val depth = ry * cosP + rz * sinP
-                                val persp = 3.3f / (3.3f + depth * 0.42f).coerceAtLeast(1.2f)
+                                val depth = -ry * cosP - rz * sinP
+                                val persp = 3.6f / (3.6f + depth * 0.42f).coerceAtLeast(1.4f)
                                 return Triple(
                                     Offset(cx + rx * scale * persp, cy + py * scale * persp),
                                     depth,
@@ -347,7 +337,7 @@ fun Viewer3DScreen(
 
                                 val colorSpan = (colorMax - colorMin).coerceAtLeast(1e-5f)
                                 val zScale = 0.24f * state.verticalExaggeration
-                                val baseZ = -0.34f
+                                val baseZ = minOf(-0.34f, -0.18f * zScale - 0.18f)
                                 val satBmp: Bitmap? = if (state.drapeSatelliteOn3D) state.satelliteTexture else null
 
                                 val quads = ArrayList<ProjectedQuad>((maxR - 1) * (meshC - 1) + 200)
@@ -373,15 +363,16 @@ fun Viewer3DScreen(
                                 }
 
                                 // Soft elliptical drop shadow under the 3D block base
-                                val shadowCenter = project(0f, 0f, baseZ - 0.10f).first
+                                val shadowCenter = project(0f, 0f, baseZ - 0.08f).first
+                                val shadowRy = scale * (0.48f + 0.50f * sinP)
                                 drawOval(
                                     brush = Brush.radialGradient(
-                                        colors = listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent),
+                                        colors = listOf(Color.Black.copy(alpha = 0.50f), Color.Transparent),
                                         center = shadowCenter,
                                         radius = scale * 1.15f
                                     ),
-                                    topLeft = Offset(shadowCenter.x - scale * 1.15f, shadowCenter.y - scale * 0.52f),
-                                    size = androidx.compose.ui.geometry.Size(scale * 2.30f, scale * 1.04f)
+                                    topLeft = Offset(shadowCenter.x - scale * 1.15f, shadowCenter.y - shadowRy),
+                                    size = androidx.compose.ui.geometry.Size(scale * 2.30f, shadowRy * 2f)
                                 )
 
                                 // Sun direction vector for crisp Lambertian directional relief shading
@@ -450,13 +441,23 @@ fun Viewer3DScreen(
                                     quads.add(ProjectedQuad(t1.first, t2.first, b2.first, b1.first, avgD, tint, isSkirt = true, isSlice = sliceFlag))
                                 }
 
-                                for (c in 0 until meshC - 1) {
-                                    addSkirt(0, c, 0, c + 1, sideColor) // North face
-                                    addSkirt(maxR - 1, c, maxR - 1, c + 1, if (isSliced) sliceColor else frontColor, sliceFlag = isSliced) // South / Slice face
-                                }
-                                for (r in 0 until maxR - 1) {
-                                    addSkirt(r, 0, r + 1, 0, sideColor) // West face
-                                    addSkirt(r, meshC - 1, r + 1, meshC - 1, Color(0xFF332319)) // East face
+                                // Camera horizontal look-from direction in local (nx, ny) space for backface culling
+                                val camLocalX = cosP * sinY
+                                val camLocalY = cosP * cosY
+                                val showNorthSkirt = -camLocalY > -0.05f
+                                val showSouthSkirt = camLocalY > -0.05f
+                                val showWestSkirt = -camLocalX > -0.05f
+                                val showEastSkirt = camLocalX > -0.05f
+
+                                if (cosP > 0.02f) {
+                                    for (c in 0 until meshC - 1) {
+                                        if (showNorthSkirt) addSkirt(0, c, 0, c + 1, sideColor) // North face
+                                        if (showSouthSkirt) addSkirt(maxR - 1, c, maxR - 1, c + 1, if (isSliced) sliceColor else frontColor, sliceFlag = isSliced) // South / Slice face
+                                    }
+                                    for (r in 0 until maxR - 1) {
+                                        if (showWestSkirt) addSkirt(r, 0, r + 1, 0, sideColor) // West face
+                                        if (showEastSkirt) addSkirt(r, meshC - 1, r + 1, meshC - 1, Color(0xFF332319)) // East face
+                                    }
                                 }
 
                                 // Painter's sort back-to-front
@@ -506,6 +507,21 @@ fun Viewer3DScreen(
                                         drawLine(CyanSecondary.copy(alpha = 0.16f), q.p0, q.p3, strokeWidth = 0.7f)
                                         drawLine(CopperPrimaryBright.copy(alpha = 0.78f), q.p0, q.p1, strokeWidth = 2.0f)
                                     }
+                                }
+
+                                // Highlight the active cross-section cut edge on the terrain surface
+                                // so the slice position remains crisp even from a 90° top-down view.
+                                if (isSliced) {
+                                    val cutPath = Path()
+                                    for (c in 0 until meshC) {
+                                        val (pt, _, _) = topNode(maxR - 1, c)
+                                        if (c == 0) cutPath.moveTo(pt.x, pt.y) else cutPath.lineTo(pt.x, pt.y)
+                                    }
+                                    drawPath(
+                                        path = cutPath,
+                                        color = CopperPrimaryBright.copy(alpha = 0.95f),
+                                        style = Stroke(width = 3.2f)
+                                    )
                                 }
 
                                 // 3) Qanat alignment chains projected onto the 3D surface
@@ -591,12 +607,58 @@ fun Viewer3DScreen(
                                 .align(Alignment.TopStart)
                                 .padding(10.dp)
                         ) {
+                            val viewTag = when {
+                                pitchDeg >= 82f -> "TOP"
+                                pitchDeg <= 16f -> "SIDE"
+                                else -> if (state.drapeSatelliteOn3D && hasSatellite) "SAT+DEM" else "MESH"
+                            }
                             LtrMonoText(
-                                text = String.format(Locale.US, "AZ %.0f° · EL %.0f° · %s", yawDeg, pitchDeg, if (state.drapeSatelliteOn3D && hasSatellite) "SAT+DEM" else "MESH"),
+                                text = String.format(Locale.US, "AZ %.0f° · EL %.0f° · %s", yawDeg, pitchDeg, viewTag),
                                 color = CyanSecondary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
+                    }
+
+                    // Always-visible quick camera angle presets (Top-Down preserves current slice!)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        FilterChip(
+                            selected = pitchDeg >= 82f,
+                            onClick = { yawDeg = 0f; pitchDeg = 90f },
+                            label = { Text("از بالا") },
+                            modifier = Modifier.testTag("preset_3d_top")
+                        )
+                        FilterChip(
+                            selected = abs(yawDeg - 36f) < 5f && abs(pitchDeg - 38f) < 5f,
+                            onClick = { yawDeg = 36f; pitchDeg = 38f },
+                            label = { Text("ایزومتریک") },
+                            modifier = Modifier.testTag("preset_3d_iso")
+                        )
+                        FilterChip(
+                            selected = pitchDeg <= 16f,
+                            onClick = { yawDeg = 0f; pitchDeg = 10f },
+                            label = { Text("مقطع جانبی") },
+                            modifier = Modifier.testTag("preset_3d_side")
+                        )
+                        FilterChip(
+                            selected = sliceFraction < 0.90f,
+                            onClick = {
+                                if (sliceFraction > 0.90f) {
+                                    sliceFraction = 0.58f
+                                    yawDeg = 22f
+                                    pitchDeg = 28f
+                                } else {
+                                    sliceFraction = 1.0f
+                                }
+                            },
+                            label = { Text(if (sliceFraction < 0.90f) "لغو برش" else "برش") },
+                            modifier = Modifier.testTag("preset_3d_slice")
+                        )
                     }
 
                     // Inline colormap legend strip + beacon key
@@ -666,6 +728,19 @@ fun Viewer3DScreen(
                     modifier = Modifier.padding(14.dp)
                 ) {
                     Text("تنظیمات برش و نمای ۳بعدی", style = MaterialTheme.typography.titleSmall)
+
+                    Column {
+                        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                            Text("زاویه دید عمودی (از جانبی تا بالا)", style = MaterialTheme.typography.bodySmall)
+                            LtrMonoText(String.format(Locale.US, "%.0f°", pitchDeg), color = CyanSecondary)
+                        }
+                        Slider(
+                            value = pitchDeg,
+                            onValueChange = { pitchDeg = it.coerceIn(5f, 90f) },
+                            valueRange = 5f..90f,
+                            modifier = Modifier.testTag("elevation_angle_slider")
+                        )
+                    }
 
                     Column {
                         Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {

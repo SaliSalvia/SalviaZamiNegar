@@ -22,8 +22,11 @@ keystore/
 *.p12.b64
 .android-preview/
 
-# Backend (Python / FastAPI / local SQLite)
+# Backend (Python / FastAPI / local SQLite / Altare)
 backend/.env
+backend/.env.altare
+.env.altare
+backend/backups/
 backend/**/__pycache__/
 __pycache__/
 *.py[cod]

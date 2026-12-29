@@ -54,6 +54,7 @@ import com.example.ui.screens.BookmarkSaveDialog
 import com.example.ui.screens.BookmarksListSheet
 import com.example.ui.screens.CandidateCardSheet
 import com.example.ui.screens.ExportSheet
+import com.example.ui.screens.MapApiSettingsSheet
 import com.example.ui.screens.MapExplorerScreen
 import com.example.ui.screens.NewScanSheet
 import com.example.ui.screens.ProjectsScreen
@@ -120,18 +121,18 @@ class MainActivity : ComponentActivity() {
                     bottomBar = {
                         androidx.compose.foundation.layout.Column {
                             androidx.compose.material3.HorizontalDivider(
-                                thickness = 0.7.dp,
-                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                                thickness = 0.8.dp,
+                                color = com.example.ui.theme.CyanSecondary.copy(alpha = 0.24f)
                             )
                             val navItemColors = androidx.compose.material3.NavigationBarItemDefaults.colors(
                                 selectedIconColor = com.example.ui.theme.CopperPrimaryBright,
                                 selectedTextColor = com.example.ui.theme.CopperPrimaryBright,
-                                indicatorColor = com.example.ui.theme.CopperPrimary.copy(alpha = 0.18f),
+                                indicatorColor = com.example.ui.theme.CopperPrimary.copy(alpha = 0.20f),
                                 unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             NavigationBar(
-                                containerColor = com.example.ui.theme.SlateSurface,
+                                containerColor = com.example.ui.theme.GlassSurfaceDark,
                                 tonalElevation = 0.dp,
                                 windowInsets = WindowInsets.navigationBars
                             ) {
@@ -249,6 +250,8 @@ class MainActivity : ComponentActivity() {
                                 onScanCurrentCenter = { viewModel.scanCurrentMapCenter() },
                                 onOpenManualScanSheet = { viewModel.setShowNewScanSheet(true) },
                                 onOpenCandidateCard = viewModel::openCandidateCard,
+                                onOpenMapApiSettings = { viewModel.setShowMapApiSheet(true) },
+                                onSwitchToFreeMap = viewModel::switchToFreeMap,
                                 onOpenServerSettings = { viewModel.setShowServerSheet(true) },
                                 onOpen3DBlock = { viewModel.selectTab(AppTab.VIEWER_3D) }
                             )
@@ -356,6 +359,16 @@ class MainActivity : ComponentActivity() {
                             onSaveFieldReport = { findingType, observation ->
                                 viewModel.saveOfflineFieldReport(findingType, observation)
                             }
+                        )
+                    }
+
+                    if (state.showMapApiSheet) {
+                        MapApiSettingsSheet(
+                            currentConfig = state.mapApiConfig,
+                            lastError = state.mapEngineError,
+                            onDismiss = { viewModel.setShowMapApiSheet(false) },
+                            onSave = viewModel::saveMapApiConfig,
+                            onClearKey = viewModel::clearGoogleMapsApiKey
                         )
                     }
 

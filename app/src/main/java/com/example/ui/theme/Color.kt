@@ -9,6 +9,9 @@ val SlateSurfaceHigh = Color(0xFF121F2F)
 val SlateSurfaceHighest = Color(0xFF1A2D42)
 val SlateOutline = Color(0xFF2B4866)
 val SlateOutlineSubtle = Color(0xFF1C3046)
+val GlassSurfaceDark = Color(0xCC0D1826)
+val GlassSurfaceElevated = Color(0xD8142437)
+val GlassHighlight = Color(0x28FFFFFF)
 
 // Primary Burnished Gold / Copper Accent
 val CopperPrimary = Color(0xFFF09641)

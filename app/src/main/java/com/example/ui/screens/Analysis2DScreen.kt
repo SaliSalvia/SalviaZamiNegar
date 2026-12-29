@@ -26,13 +26,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.rounded.Adjust
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Grain
 import androidx.compose.material.icons.rounded.LinearScale
-import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -78,11 +78,15 @@ import com.example.data.model.ReviewDecision
 import com.example.data.model.ScalarGrid
 import com.example.domain.ScientificColormaps
 import com.example.ui.MainUiState
+import com.example.ui.components.AnalysisEvidenceCharts
 import com.example.ui.components.CartographicScalePill
 import com.example.ui.components.ConceptualScreeningSummaryCard
 import com.example.ui.components.CoverageGateCard
 import com.example.ui.components.LtrMonoText
 import com.example.ui.components.ModeBadge
+import com.example.ui.components.glassSheen
+import com.example.ui.components.microGridBackdrop
+import com.example.ui.components.reticleCorners
 import com.example.ui.theme.AmberCaution
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.CopperPrimary
@@ -333,6 +337,7 @@ fun Analysis2DScreen(
                             .fillMaxWidth()
                             .aspectRatio(1f)
                             .clip(RoundedCornerShape(12.dp))
+                            .reticleCorners(color = CyanSecondary.copy(alpha = 0.6f), cornerLength = 14.dp, strokeWidth = 1.6.dp)
                             .pointerInput(state.isProfileToolActive, analysis) {
                                 detectTapGestures { offset ->
                                     val fx = (offset.x / size.width).coerceIn(0f, 1f)
@@ -617,7 +622,7 @@ fun Analysis2DScreen(
                         FilterChip(
                             selected = state.isProfileToolActive,
                             onClick = onToggleProfileTool,
-                            leadingIcon = { Icon(Icons.Rounded.ShowChart, null, modifier = Modifier.size(16.dp)) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.ShowChart, null, modifier = Modifier.size(16.dp)) },
                             label = { Text(if (state.isProfileToolActive) "رسم پروفیل فعال" else "پروفیل مقطعی") },
                             modifier = Modifier.testTag("toggle_profile_chip")
                         )
@@ -673,8 +678,9 @@ fun Analysis2DScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             TelemetryMini("SVF", String.format(Locale.US, "%.2f", analysis.svfGrid.get(pt.row, pt.col)))
-                            TelemetryMini("گشودگی", String.format(Locale.US, "%.1f°", analysis.opennessGrid.get(pt.row, pt.col)))
-                            TelemetryMini("گودی بسته", String.format(Locale.US, "%.2fm", analysis.sinkDepthGrid.get(pt.row, pt.col)))
+                            TelemetryMini("گشودگی+", String.format(Locale.US, "%.0f°", analysis.opennessGrid.get(pt.row, pt.col)))
+                            TelemetryMini("گشودگی−", String.format(Locale.US, "%.0f°", analysis.negativeOpennessGrid?.get(pt.row, pt.col) ?: 90f))
+                            TelemetryMini("گودی", String.format(Locale.US, "%.2fm", analysis.sinkDepthGrid.get(pt.row, pt.col)))
                             TelemetryMini("TPI", String.format(Locale.US, "%+.2f", pt.tpiValue))
                         }
                     }
@@ -711,8 +717,8 @@ fun Analysis2DScreen(
                     }
 
                     ParameterSlider(
-                        label = "شعاع فیلتر LRM / TPI",
-                        valueText = "${state.filterRadiusCells} سلول",
+                        label = "شعاع فیلتر LRM / MSRM / TPI",
+                        valueText = "${state.filterRadiusCells} سلول (~${analysis.filterRadiusMeters.toInt()}m)",
                         value = state.filterRadiusCells.toFloat(),
                         range = 2f..12f,
                         onValueChangeFinished = { onFilterRadiusChange(it.toInt()) }
@@ -725,7 +731,7 @@ fun Analysis2DScreen(
                         onValueChangeFinished = { onContourLevelsChange(it.toInt()) }
                     )
                     ParameterSlider(
-                        label = "آستانه تشخیص ناهنجاری (σ)",
+                        label = "آستانه تشخیص ناهنجاری (MAD σ)",
                         valueText = String.format(Locale.US, "%.1fσ", state.anomalySigma),
                         value = state.anomalySigma,
                         range = 1.0f..3.0f,
@@ -737,7 +743,7 @@ fun Analysis2DScreen(
 
         // Real scientific evidence charts (Radar, Histogram, Anomaly Bars)
         item {
-            com.example.ui.components.AnalysisEvidenceCharts(
+            AnalysisEvidenceCharts(
                 analysis = analysis,
                 crossValidationRmse = survey.summary.crossValidationRmse
             )
@@ -861,14 +867,28 @@ fun Analysis2DScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier.horizontalScroll(rememberScrollState())
                                     ) {
+                                        LtrMonoText(
+                                            text = "اعتماد ${c.confidenceScore}%",
+                                            color = gradeColor
+                                        )
+                                        LtrMonoText(
+                                            text = String.format(Locale.US, "Z=%+.1fσ", c.robustZScore),
+                                            color = CyanSecondary
+                                        )
+                                        if (c.linearityR2 != null) {
+                                            LtrMonoText(
+                                                text = String.format(Locale.US, "R²=%.2f", c.linearityR2),
+                                                color = CopperPrimaryBright
+                                            )
+                                        }
                                         Text(
                                             text = if (c.isStable) "پایدار" else "ناپایدار",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (c.isStable) CyanSecondary else AmberCaution
+                                            color = if (c.isStable) EmeraldValid else AmberCaution
                                         )
-                                        if (c.alternativeExplanations.isNotEmpty()) {
+                                        if (c.errorSources.isNotEmpty()) {
                                             Text(
-                                                text = "هشدار OSM: ${c.alternativeExplanations.size}",
+                                                text = "${c.errorSources.size} محدودیت",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = AmberCaution
                                             )
@@ -947,6 +967,8 @@ private fun ProfileChartCard(samples: List<ProfileSample>, unit: String) {
                         .height(152.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFF060C14))
+                        .microGridBackdrop(stepDp = 20.dp)
+                        .reticleCorners(color = CopperPrimaryBright.copy(alpha = 0.45f), cornerLength = 8.dp)
                 ) {
                     val pad = 12f
                     val slopeStripH = 14f

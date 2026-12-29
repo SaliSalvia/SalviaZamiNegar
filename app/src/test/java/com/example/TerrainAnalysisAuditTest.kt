@@ -1,14 +1,21 @@
 package com.example
 
+import com.example.data.model.EvidenceGrade
 import com.example.data.model.GeoBounds
+import com.example.data.model.LoadedSurvey
 import com.example.data.model.ScalarGrid
+import com.example.data.model.SurveyMode
+import com.example.data.model.SurveyProjectSummary
+import com.example.domain.CandidateFusionEngine
 import com.example.domain.SurveyFormatConverter
 import com.example.domain.TerrainAnalysisEngine
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.sin
 
 class TerrainAnalysisAuditTest {
@@ -155,5 +162,154 @@ class TerrainAnalysisAuditTest {
         assertEquals(4, ds.pointCount)
         assertTrue("Local 0..10m grid should NOT be multiplied by 111320", abs(ds.areaWidthMeters - 10.0) < 0.1)
         assertTrue(ds.sourceLabel.contains("شبکه محلی"))
+    }
+
+    @Test
+    fun tiltedPlaneHasZeroEdgeLrmAndMsrmDrift() {
+        val n = 40
+        val vals = FloatArray(n * n) { idx ->
+            val r = idx / n
+            val c = idx % n
+            1100f + r * 2.5f + c * 1.8f
+        }
+        val bounds = GeoBounds(35.0, 35.008, 51.0, 51.010)
+        val grid = ScalarGrid(n, n, bounds, vals, vals.minOrNull()!!, vals.maxOrNull()!!, "m")
+        val analysis = TerrainAnalysisEngine.analyze(grid, filterRadiusCells = 5, anomalySigmaThreshold = 1.5f)
+
+        for (r in 0 until n) {
+            for (c in 0 until n) {
+                assertEquals("LRM must be zero even on tilted border ($r,$c)", 0f, analysis.lrmGrid.get(r, c), 0.05f)
+                assertEquals("MSRM must be zero even on tilted border ($r,$c)", 0f, analysis.msrmGrid.get(r, c), 0.05f)
+            }
+        }
+        assertTrue("Tilted plane must produce zero false anomalies", analysis.anomalies.isEmpty())
+    }
+
+    @Test
+    fun robustMadDetectsSubtleMoundDespiteSteepCliffOutlier() {
+        val n = 64
+        val vals = FloatArray(n * n) { idx ->
+            val r = idx / n
+            val c = idx % n
+            // Sharp cliff edge along far left margin + flat plain with a subtle 2.4m archaeological mound
+            val cliff = if (c < 6) 45f else 0f
+            val dr = (r - 36).toFloat()
+            val dc = (c - 38).toFloat()
+            val mound = 2.4f * exp(-(dr * dr + dc * dc) / 14f)
+            950f + cliff + mound
+        }
+        val bounds = GeoBounds(32.0, 32.008, 48.5, 48.510)
+        val grid = ScalarGrid(n, n, bounds, vals, vals.minOrNull()!!, vals.maxOrNull()!!, "m")
+        val analysis = TerrainAnalysisEngine.analyze(grid, filterRadiusCells = 5, anomalySigmaThreshold = 1.5f)
+
+        val moundFound = analysis.anomalies.any {
+            abs(it.row - 36) <= 2 && abs(it.col - 38) <= 2 && it.deviation > 1.2f
+        }
+        assertTrue("MAD-based detector should recover subtle 2.4m mound despite steep cliff outlier", moundFound)
+    }
+
+    @Test
+    fun pcaQanatDetectorHandlesOneMissingCollapsedShaft() {
+        val n = 64
+        val vals = FloatArray(n * n) { 1250f }
+        // Evenly spaced 10-cell line with the 3rd shaft (row=30, col=30) missing/collapsed
+        val presentShafts = listOf(10 to 10, 20 to 20, 40 to 40, 50 to 50)
+        for ((sr, sc) in presentShafts) {
+            for (dr in -1..1) {
+                for (dc in -1..1) {
+                    vals[(sr + dr) * n + (sc + dc)] -= if (dr == 0 && dc == 0) 6.5f else 2.6f
+                }
+            }
+        }
+        val bounds = GeoBounds(33.9, 33.908, 51.4, 51.410)
+        val grid = ScalarGrid(n, n, bounds, vals, vals.minOrNull()!!, vals.maxOrNull()!!, "m")
+        val analysis = TerrainAnalysisEngine.analyze(grid, filterRadiusCells = 5, anomalySigmaThreshold = 1.5f)
+
+        assertTrue("Expected PCA detector to recover qanat line across 1 missing shaft", analysis.qanatChains.isNotEmpty())
+        val chain = analysis.qanatChains.first()
+        assertEquals(4, chain.nodeIds.size)
+        assertTrue("Chain must flag inferred missing shaft gap", chain.hasInferredGap)
+        assertTrue("Collinear chain PCA R^2 must be >= 0.96, got ${chain.linearityR2}", chain.linearityR2 >= 0.96f)
+    }
+
+    @Test
+    fun closedSinkDepthDistinguishesClosedBasinFromOpenChannel() {
+        val n = 48
+        val vals = FloatArray(n * n) { idx ->
+            val r = idx / n
+            val c = idx % n
+            // Slight southward drainage slope
+            1000f + (n - r) * 0.4f + (if (c in 10..12) -4f else 0f)
+        }
+        // Closed pit at (24, 34) completely rimmed
+        vals[24 * n + 34] -= 5f
+        val bounds = GeoBounds(34.0, 34.006, 51.0, 51.007)
+        val grid = ScalarGrid(n, n, bounds, vals, vals.minOrNull()!!, vals.maxOrNull()!!, "m")
+        val analysis = TerrainAnalysisEngine.analyze(grid)
+
+        assertTrue("Closed pit must show >= 3.5m closed sink depth", analysis.sinkDepthGrid.get(24, 34) >= 3.5f)
+        assertEquals("Open draining channel must show ~0m closed sink depth", 0f, analysis.sinkDepthGrid.get(24, 11), 0.1f)
+    }
+
+    @Test
+    fun candidateFusionPopulatesConfidenceAndErrorSourcesAndCapsUnstableGrade() {
+        val n = 48
+        val vals = FloatArray(n * n) { idx ->
+            val r = idx / n
+            val c = idx % n
+            val dr = (r - 24).toFloat()
+            val dc = (c - 24).toFloat()
+            // Narrow single-pixel-like spike that changes rapidly across filter scales
+            1000f + 4f * exp(-(dr * dr + dc * dc) / 6f)
+        }
+        val bounds = GeoBounds(35.0, 35.008, 51.0, 51.010)
+        val grid = ScalarGrid(n, n, bounds, vals, vals.minOrNull()!!, vals.maxOrNull()!!, "m")
+        val analysis = TerrainAnalysisEngine.analyze(grid, filterRadiusCells = 4, anomalySigmaThreshold = 1.4f)
+        val summary = SurveyProjectSummary(
+            id = 1L,
+            name = "آزمون کاندید",
+            mode = SurveyMode.SURFACE_DEM,
+            centerLat = bounds.centerLat,
+            centerLon = bounds.centerLon,
+            areaWidthMeters = 900.0,
+            sourceLabel = "Benchmark",
+            resolutionMeters = 25.0, // Coarse resolution should appear in errorSources
+            rows = n,
+            cols = n,
+            minValue = grid.minValue,
+            maxValue = grid.maxValue,
+            unit = "m",
+            crossValidationRmse = 8.5, // High RMSE should appear in errorSources
+            crossValidationNote = "",
+            isSample = false,
+            createdAt = 0L,
+            notes = ""
+        )
+        val survey = LoadedSurvey(summary = summary, rawGrid = grid)
+        val candidates = CandidateFusionEngine.buildCandidates(survey, analysis, emptyMap(), externalServerConnected = false)
+
+        assertTrue("Expected at least 1 candidate", candidates.isNotEmpty())
+        val first = candidates.first()
+        assertTrue("Confidence score must be bounded 0..100", first.confidenceScore in 0..100)
+        assertTrue("Explicit error sources must cite coarse DEM and high RMSE", first.errorSources.any { it.contains("DEM") } && first.errorSources.any { it.contains("RMSE") })
+        candidates.filter { !it.isStable }.forEach { unstable ->
+            assertFalse("Unstable candidate must never be STRONG", unstable.grade == EvidenceGrade.STRONG)
+        }
+    }
+
+    @Test
+    fun nanGridValuesDoNotCorruptAnalysisOutputs() {
+        val n = 32
+        val vals = FloatArray(n * n) { 1000f }
+        vals[16 * n + 16] = Float.NaN
+        vals[10 * n + 12] = Float.POSITIVE_INFINITY
+        val bounds = GeoBounds(35.0, 35.005, 51.0, 51.006)
+        val grid = ScalarGrid(n, n, bounds, vals, 1000f, 1000f, "m")
+        val analysis = TerrainAnalysisEngine.analyze(grid)
+
+        assertTrue("LRM must remain completely finite", analysis.lrmGrid.values.all { it.isFinite() })
+        assertTrue("MSRM must remain completely finite", analysis.msrmGrid.values.all { it.isFinite() })
+        assertTrue("SVF must remain completely finite", analysis.svfGrid.values.all { it.isFinite() })
+        assertTrue("Negative openness must remain completely finite", analysis.negativeOpennessGrid!!.values.all { it.isFinite() })
     }
 }
