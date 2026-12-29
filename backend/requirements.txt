@@ -10,3 +10,4 @@ rasterio==1.4.3
 shapely==2.0.6
 pyproj==3.7.0
 google-cloud-storage==2.18.2
+agentmail==2.0.26
