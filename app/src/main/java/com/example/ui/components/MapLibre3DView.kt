@@ -9,10 +9,13 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import android.view.View
+import android.net.http.SslError
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -133,6 +136,7 @@ fun MapLibre3DView(
     basemap: MapBasemap,
     is3DTerrainEnabled: Boolean,
     terrainExaggeration: Float,
+    allowSoftwareWebGL: Boolean = false,
     cameraCommand: CameraCommand?,
     overlayBitmap: Bitmap?,
     overlayBounds: GeoBounds?,
@@ -166,7 +170,7 @@ fun MapLibre3DView(
     val latestOnBookmark by rememberUpdatedState(onBookmarkClick)
 
     val useGoogle = provider == MapProvider.GOOGLE_MAPS && googleMapsApiKey.isNotBlank()
-    val engineKey = if (useGoogle) "GMAP:${googleMapsApiKey.hashCode()}" else "MAPLIBRE"
+    val engineKey = if (useGoogle) "GMAP:${googleMapsApiKey.hashCode()}" else "MAPLIBRE:$allowSoftwareWebGL"
 
     var webViewRef by remember(engineKey) { mutableStateOf<WebView?>(null) }
     var isJsReady by remember(engineKey) { mutableStateOf(false) }
@@ -174,7 +178,7 @@ fun MapLibre3DView(
     // Watchdog: fall back automatically to native 2D tile canvas if WebGL/CDN/API never initializes
     LaunchedEffect(engineKey, isJsReady) {
         if (!isJsReady) {
-            delay(if (useGoogle) 10000L else 7000L)
+            delay(if (useGoogle) 12000L else 9000L)
             if (!isJsReady) {
                 latestOnError(
                     if (useGoogle) "زمان بارگذاری Google Maps تمام شد؛ کلید API یا اتصال اینترنت را بررسی کنید."
@@ -363,19 +367,27 @@ fun MapLibre3DView(
                 factory = { ctx ->
                     val handler = Handler(Looper.getMainLooper())
                     val readyFlag = AtomicBoolean(false)
+                    val errorReported = AtomicBoolean(false)
+                    val reportErrorOnce: (String) -> Unit = { msg ->
+                        if (errorReported.compareAndSet(false, true)) {
+                            handler.post { latestOnError(msg) }
+                        }
+                    }
                     val assetName = if (useGoogle) "google_maps_3d.html" else "maplibre_3d.html"
                     val htmlTemplate = runCatching {
                         ctx.assets.open(assetName).bufferedReader(Charsets.UTF_8).use { it.readText() }
                     }.getOrNull()
                     val html = htmlTemplate
                         ?.replace("__GOOGLE_MAPS_API_KEY__", Uri.encode(googleMapsApiKey.trim()))
+                        ?.replace("__ALLOW_SOFTWARE_WEBGL__", allowSoftwareWebGL.toString())
                         ?.replace("__INIT_LAT__", initialLat.toString())
                         ?.replace("__INIT_LON__", initialLon.toString())
                         ?.replace("__INIT_ZOOM__", initialZoom.toString())
                         ?.replace("__INIT_PITCH__", initialPitch.toString())
 
                     WebView(ctx).apply {
-                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                        // Do NOT force LAYER_TYPE_HARDWARE on the WebView itself: on virtualized/emulator
+                        // GPUs (SwiftShader/ANGLE) it can cause a pure black WebGL swapchain.
                         setBackgroundColor(0xFF0D1A2A.toInt())
                         settings.apply {
                             javaScriptEnabled = true
@@ -389,10 +401,19 @@ fun MapLibre3DView(
                         }
                         webChromeClient = object : WebChromeClient() {
                             override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
-                                if (!readyFlag.get() && msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                if (msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
                                     val text = msg.message().orEmpty().lowercase()
-                                    if (text.contains("webgl") || text.contains("securityerror") || text.contains("worker") || text.contains("maplibregl") || text.contains("invalidkeymaperror") || text.contains("apinotactivatedmaperror")) {
-                                        handler.post { latestOnError(msg.message().orEmpty()) }
+                                    val isFatal = text.contains("webgl") ||
+                                        text.contains("context lost") ||
+                                        text.contains("shader") ||
+                                        text.contains("securityerror") ||
+                                        text.contains("worker") ||
+                                        text.contains("maplibregl") ||
+                                        text.contains("invalidkeymaperror") ||
+                                        text.contains("apinotactivatedmaperror") ||
+                                        text.contains("referernotallowedmaperror")
+                                    if (isFatal && (!readyFlag.get() || text.contains("context lost") || text.contains("webgl") || text.contains("shader"))) {
+                                        reportErrorOnce(msg.message().orEmpty())
                                     }
                                 }
                                 return super.onConsoleMessage(msg)
@@ -411,9 +432,28 @@ fun MapLibre3DView(
                                 return true
                             }
 
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?
+                            ) {
+                                if (request?.isForMainFrame == true) {
+                                    reportErrorOnce(error?.description?.toString() ?: "Map WebView load error")
+                                }
+                            }
+
+                            override fun onReceivedSslError(
+                                view: WebView?,
+                                handler: SslErrorHandler?,
+                                error: SslError?
+                            ) {
+                                handler?.cancel()
+                                reportErrorOnce("خطای امنیتی SSL در بارگذاری نقشه WebView")
+                            }
+
                             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                    handler.post { latestOnError("WebView renderer stopped; switching to native map") }
+                                    reportErrorOnce("WebView renderer stopped; switching to native map")
                                     return true
                                 }
                                 return super.onRenderProcessGone(view, detail)
@@ -427,7 +467,7 @@ fun MapLibre3DView(
                                     isJsReady = true
                                     latestOnReady()
                                 },
-                                onError = { latestOnError(it) },
+                                onError = { reportErrorOnce(it) },
                                 onTap = { lat, lon -> latestOnTap(lat, lon) },
                                 onLongPress = { lat, lon -> latestOnLongPress(lat, lon) },
                                 onCamera = { lat, lon, z, p, b -> latestOnCamera(lat, lon, z, p, b) },
@@ -439,7 +479,7 @@ fun MapLibre3DView(
                         if (html != null) {
                             loadDataWithBaseURL("https://zeminegar.app/", html, "text/html", "utf-8", null)
                         } else {
-                            handler.post { latestOnError("Missing $assetName asset") }
+                            reportErrorOnce("Missing $assetName asset")
                         }
                         webViewRef = this
                     }

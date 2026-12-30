@@ -144,6 +144,8 @@
         'https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js'
       ];
 
+      const allowSoftwareWebGL = '__ALLOW_SOFTWARE_WEBGL__' === 'true';
+
       function detectWebGL() {
         try {
           const c = document.createElement('canvas');
@@ -154,22 +156,66 @@
         }
       }
 
+      function isSoftwareWebGL() {
+        try {
+          const c = document.createElement('canvas');
+          const gl = c.getContext('webgl2') || c.getContext('webgl') || c.getContext('experimental-webgl');
+          if (!gl) return true;
+          const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+          if (dbg) {
+            const renderer = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '').toLowerCase();
+            if (
+              renderer.indexOf('swiftshader') >= 0 ||
+              renderer.indexOf('llvmpipe') >= 0 ||
+              renderer.indexOf('software') >= 0 ||
+              renderer.indexOf('subzero') >= 0 ||
+              renderer.indexOf('basic render') >= 0
+            ) {
+              return true;
+            }
+          }
+          return false;
+        } catch (e) {
+          return false;
+        }
+      }
+
+      const softwareGpu = isSoftwareWebGL();
+      let reportedError = false;
+      function reportError(msg) {
+        if (reportedError) return;
+        reportedError = true;
+        bridge.onMapError(String(msg || 'MapLibre error'));
+      }
+
       window.addEventListener('error', function (ev) {
-        if (!mapReady && ev && ev.message) {
+        if (ev && ev.message) {
           const msg = String(ev.message).toLowerCase();
-          if (msg.indexOf('webgl') >= 0 || msg.indexOf('maplibregl') >= 0 || msg.indexOf('securityerror') >= 0) {
-            bridge.onMapError(ev.message);
+          if (msg.indexOf('webgl') >= 0 || msg.indexOf('maplibregl') >= 0 || msg.indexOf('securityerror') >= 0 || msg.indexOf('shader') >= 0) {
+            reportError(ev.message);
           }
         }
       });
 
-      function loadCss(urls, i) {
-        if (i >= urls.length) return;
+      function loadCss(urls, i, onDone) {
+        if (i >= urls.length) { if (onDone) onDone(); return; }
+        let settled = false;
+        const finish = function () {
+          if (settled) return;
+          settled = true;
+          if (onDone) onDone();
+        };
         const link = document.createElement('link');
         link.rel = 'stylesheet';
         link.href = urls[i];
-        link.onerror = function () { loadCss(urls, i + 1); };
+        link.onload = finish;
+        link.onerror = function () {
+          if (settled) return;
+          settled = true;
+          loadCss(urls, i + 1, onDone);
+        };
         document.head.appendChild(link);
+        setTimeout(finish, 1800);
       }
 
       function loadJs(urls, i, onOk, onFail) {
@@ -187,7 +233,7 @@
 
       let map = null;
       let mapReady = false;
-      let currentTerrainEnabled = true;
+      let currentTerrainEnabled = !softwareGpu;
       let currentExaggeration = 1.55;
       let currentBasemap = 'HYBRID';
       let selectedMarker = null;
@@ -197,6 +243,9 @@
       let pendingCalls = [];
       let cameraTimer = null;
       let lastPointerClickTime = 0;
+      let loadedBaseTiles = 0;
+      let baseTileErrors = 0;
+      let tileWatchdogTimer = null;
 
       function emptyFc() {
         return { type: 'FeatureCollection', features: [] };
@@ -238,8 +287,9 @@
       function markReady() {
         if (mapReady) return;
         mapReady = true;
+        try { map.resize(); } catch (e) {}
         applyBasemapVisibility(currentBasemap);
-        if (currentTerrainEnabled) {
+        if (currentTerrainEnabled && !softwareGpu) {
           try {
             map.setTerrain({ source: 'terrarium-dem', exaggeration: currentExaggeration });
           } catch (e) {}
@@ -250,11 +300,18 @@
         pendingCalls = [];
         emitCamera();
         bridge.onMapReady();
+        if (!tileWatchdogTimer) {
+          tileWatchdogTimer = setTimeout(function () {
+            if (loadedBaseTiles === 0) {
+              reportError('عدم دریافت تایل‌های نقشه در WebView؛ انتقال به حالت دوبعدی.');
+            }
+          }, 8000);
+        }
       }
 
       function initMap() {
         if (!detectWebGL()) {
-          bridge.onMapError('WebGL unavailable');
+          reportError('WebGL unavailable');
           return;
         }
         try {
@@ -262,7 +319,7 @@
             container: 'map',
             center: [initLon, initLat],
             zoom: initZoom,
-            pitch: initPitch,
+            pitch: softwareGpu ? 0 : initPitch,
             bearing: 0,
             maxPitch: 85,
             minZoom: 2,
@@ -377,16 +434,36 @@
 
           map.on('style.load', markReady);
           map.on('load', markReady);
+          window.addEventListener('resize', function () {
+            if (map) { try { map.resize(); } catch (e) {} }
+          });
+
+          map.on('sourcedata', function (ev) {
+            if (!ev) return;
+            if ((ev.sourceId === 'esri-sat' || ev.sourceId === 'opentopo') && ev.tile && ev.tile.state === 'loaded') {
+              loadedBaseTiles++;
+              if (tileWatchdogTimer) { clearTimeout(tileWatchdogTimer); tileWatchdogTimer = null; }
+            }
+          });
 
           map.on('webglcontextlost', function () {
-            bridge.onMapError('WebGL context lost');
+            reportError('WebGL context lost');
           });
 
           map.on('error', function (ev) {
-            if (!mapReady && ev && ev.error) {
+            if (!ev) return;
+            const sid = ev.sourceId || '';
+            if (sid === 'esri-sat' || sid === 'opentopo') {
+              baseTileErrors++;
+              if (baseTileErrors >= 4 && loadedBaseTiles === 0) {
+                reportError('خطا در دریافت تایل‌های نقشه؛ فعال‌سازی حالت پشتیبان دوبعدی.');
+                return;
+              }
+            }
+            if (ev.error) {
               const msg = String(ev.error).toLowerCase();
               if (msg.indexOf('webgl') >= 0 || msg.indexOf('shader') >= 0 || msg.indexOf('worker') >= 0) {
-                bridge.onMapError('WebGL shader/worker error');
+                reportError('WebGL shader/worker error');
               }
             }
           });
@@ -482,14 +559,16 @@
           whenReady(function () { applyBasemapVisibility(mode); });
         },
         setTerrain: function (enabled, exaggeration) {
-          currentTerrainEnabled = !!enabled;
+          currentTerrainEnabled = !!enabled && !softwareGpu;
           if (typeof exaggeration === 'number' && exaggeration > 0) currentExaggeration = exaggeration;
           whenReady(function () {
-            if (currentTerrainEnabled) {
-              map.setTerrain({ source: 'terrarium-dem', exaggeration: currentExaggeration });
-            } else {
-              map.setTerrain(null);
-            }
+            try {
+              if (currentTerrainEnabled && !softwareGpu) {
+                map.setTerrain({ source: 'terrarium-dem', exaggeration: currentExaggeration });
+              } else {
+                map.setTerrain(null);
+              }
+            } catch (e) {}
           });
         },
         setPitch: function (pitch) {
@@ -670,11 +749,18 @@
       };
 
       if (!detectWebGL()) {
-        bridge.onMapError('WebGL unavailable');
+        reportError('WebGL unavailable');
+      } else if (softwareGpu && !allowSoftwareWebGL) {
+        reportError('حالت سازگار نقشه ماهواره‌ای دوبعدی برای نمایش پایدار در این دستگاه فعال شد.');
       } else {
-        loadCss(CSS_CDNS, 0);
-        loadJs(JS_CDNS, 0, initMap, function (err) {
-          bridge.onMapError(err);
+        let cssDone = false;
+        let jsDone = false;
+        const maybeStart = function () {
+          if (cssDone && jsDone) initMap();
+        };
+        loadCss(CSS_CDNS, 0, function () { cssDone = true; maybeStart(); });
+        loadJs(JS_CDNS, 0, function () { jsDone = true; maybeStart(); }, function (err) {
+          reportError(err);
         });
       }
     })();

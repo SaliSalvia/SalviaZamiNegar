@@ -1,19 +1,31 @@
 package com.example.ui.components
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -47,6 +59,7 @@ import com.example.ui.theme.CoralAlert
 import com.example.ui.theme.CyanSecondary
 import com.example.ui.theme.EmeraldValid
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.SlateVoid
 import kotlinx.coroutines.launch
 import kotlin.math.ceil
@@ -55,8 +68,9 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
- * Native Jetpack Compose tile-map fallback used if WebGL or the MapLibre CDN is unavailable.
- * Supports smooth drag, pinch-zoom, tap-to-select, bookmarks, polygon preview, and raster overlay.
+ * Native Jetpack Compose tile-map fallback used if WebGL or the MapLibre CDN is unavailable
+ * or when running on software-emulated GPUs (SwiftShader).
+ * Supports smooth drag, pinch-zoom, tap-to-select, bookmarks, polygon preview, HYBRID labels, and raster overlay.
  */
 @Composable
 fun FallbackTileMapCanvas(
@@ -84,11 +98,14 @@ fun FallbackTileMapCanvas(
     onBookmarkClick: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val scope = rememberCoroutineScope()
     val textMeasurer = rememberTextMeasurer()
     var canvasWidthPx by remember { mutableIntStateOf(0) }
     var canvasHeightPx by remember { mutableIntStateOf(0) }
     var tileTick by remember { mutableIntStateOf(0) }
+    var retryToken by remember { mutableIntStateOf(0) }
+    var pendingTiles by remember { mutableIntStateOf(0) }
+    var loadedTilesInView by remember { mutableIntStateOf(0) }
+    var failedTilesInView by remember { mutableIntStateOf(0) }
 
     val latestLat by rememberUpdatedState(centerLat)
     val latestLon by rememberUpdatedState(centerLon)
@@ -106,11 +123,21 @@ fun FallbackTileMapCanvas(
 
     val tileSizePx = 256.0
     val tileBasemap = if (basemap == MapBasemap.TOPOGRAPHIC) MapBasemap.TOPOGRAPHIC else MapBasemap.SATELLITE
+    val showLabels = basemap == MapBasemap.HYBRID
     val centerTileX = SatelliteTileDataSource.lonToTileX(centerLon, zoom)
     val centerTileY = SatelliteTileDataSource.latToTileY(centerLat, zoom)
     val maxTileIndex = (1 shl zoom) - 1
 
-    LaunchedEffect(centerTileX.toInt(), centerTileY.toInt(), zoom, tileBasemap, canvasWidthPx, canvasHeightPx) {
+    LaunchedEffect(
+        centerTileX.toInt(),
+        centerTileY.toInt(),
+        zoom,
+        tileBasemap,
+        showLabels,
+        canvasWidthPx,
+        canvasHeightPx,
+        retryToken
+    ) {
         if (canvasWidthPx <= 0 || canvasHeightPx <= 0) return@LaunchedEffect
         val halfTilesX = (canvasWidthPx / tileSizePx / 2.0) + 1.0
         val halfTilesY = (canvasHeightPx / tileSizePx / 2.0) + 1.0
@@ -118,106 +145,139 @@ fun FallbackTileMapCanvas(
         val txEnd = ceil(centerTileX + halfTilesX).toInt()
         val tyStart = floor(centerTileY - halfTilesY).toInt().coerceAtLeast(0)
         val tyEnd = ceil(centerTileY + halfTilesY).toInt().coerceAtMost(maxTileIndex)
+        var initialCached = 0
+        var toFetch = 0
+        for (ty in tyStart..tyEnd) {
+            for (tx in txStart..txEnd) {
+                if (SatelliteTileDataSource.getCachedTile(tileBasemap, zoom, tx, ty) != null) {
+                    initialCached++
+                } else {
+                    toFetch++
+                }
+            }
+        }
+        loadedTilesInView = initialCached
+        failedTilesInView = 0
+        pendingTiles = toFetch
         for (ty in tyStart..tyEnd) {
             for (tx in txStart..txEnd) {
                 if (SatelliteTileDataSource.getCachedTile(tileBasemap, zoom, tx, ty) == null) {
-                    scope.launch {
-                        if (SatelliteTileDataSource.fetchTile(tileBasemap, zoom, tx, ty) != null) tileTick++
+                    launch {
+                        val bmp = SatelliteTileDataSource.fetchTile(tileBasemap, zoom, tx, ty)
+                        pendingTiles = (pendingTiles - 1).coerceAtLeast(0)
+                        if (bmp != null) {
+                            loadedTilesInView++
+                            tileTick++
+                        } else {
+                            failedTilesInView++
+                        }
+                    }
+                }
+                if (showLabels && SatelliteTileDataSource.getCachedLabelsTile(zoom, tx, ty) == null) {
+                    launch {
+                        if (SatelliteTileDataSource.fetchLabelsTile(zoom, tx, ty) != null) {
+                            tileTick++
+                        }
                     }
                 }
             }
         }
     }
 
-    Canvas(
-        modifier = modifier
-            .fillMaxSize()
-            .background(SlateVoid)
-            .onSizeChanged {
-                canvasWidthPx = it.width
-                canvasHeightPx = it.height
-            }
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = { offset ->
-                        val curZ = latestZoom
-                        val cx = size.width / 2f
-                        val cy = size.height / 2f
-                        val ctx = SatelliteTileDataSource.lonToTileX(latestLon, curZ)
-                        val cty = SatelliteTileDataSource.latToTileY(latestLat, curZ)
-                        val hitR = 26.dp.toPx()
+    Box(modifier = modifier.fillMaxSize().background(SlateVoid)) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged {
+                    canvasWidthPx = it.width
+                    canvasHeightPx = it.height
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = { offset ->
+                            val curZ = latestZoom
+                            val cx = size.width / 2f
+                            val cy = size.height / 2f
+                            val ctx = SatelliteTileDataSource.lonToTileX(latestLon, curZ)
+                            val cty = SatelliteTileDataSource.latToTileY(latestLat, curZ)
+                            val hitR = 26.dp.toPx()
 
-                        if (latestShowOverlay && latestShowAnomalies) {
-                            latestCandidates.firstOrNull { c ->
-                                val px = (cx + (SatelliteTileDataSource.lonToTileX(c.lon, curZ) - ctx) * tileSizePx).toFloat()
-                                val py = (cy + (SatelliteTileDataSource.latToTileY(c.lat, curZ) - cty) * tileSizePx).toFloat()
+                            if (latestShowOverlay && latestShowAnomalies) {
+                                latestCandidates.firstOrNull { c ->
+                                    val px = (cx + (SatelliteTileDataSource.lonToTileX(c.lon, curZ) - ctx) * tileSizePx).toFloat()
+                                    val py = (cy + (SatelliteTileDataSource.latToTileY(c.lat, curZ) - cty) * tileSizePx).toFloat()
+                                    hypot(offset.x - px, offset.y - py) <= hitR
+                                }?.let { latestOnCandidate(it.key); return@detectTapGestures }
+                            }
+
+                            latestBookmarks.firstOrNull { b ->
+                                val px = (cx + (SatelliteTileDataSource.lonToTileX(b.lon, curZ) - ctx) * tileSizePx).toFloat()
+                                val py = (cy + (SatelliteTileDataSource.latToTileY(b.lat, curZ) - cty) * tileSizePx).toFloat()
                                 hypot(offset.x - px, offset.y - py) <= hitR
-                            }?.let { latestOnCandidate(it.key); return@detectTapGestures }
+                            }?.let { latestOnBookmark(it.id); return@detectTapGestures }
+
+                            val lat = SatelliteTileDataSource.tileYToLat(cty + (offset.y - cy) / tileSizePx, curZ)
+                            val lon = SatelliteTileDataSource.tileXToLon(ctx + (offset.x - cx) / tileSizePx, curZ)
+                            latestOnTap(lat, lon)
+                        },
+                        onLongPress = { offset ->
+                            val curZ = latestZoom
+                            val cx = size.width / 2f
+                            val cy = size.height / 2f
+                            val ctx = SatelliteTileDataSource.lonToTileX(latestLon, curZ)
+                            val cty = SatelliteTileDataSource.latToTileY(latestLat, curZ)
+                            val lat = SatelliteTileDataSource.tileYToLat(cty + (offset.y - cy) / tileSizePx, curZ)
+                            val lon = SatelliteTileDataSource.tileXToLon(ctx + (offset.x - cx) / tileSizePx, curZ)
+                            latestOnLongPress(lat, lon)
                         }
-
-                        latestBookmarks.firstOrNull { b ->
-                            val px = (cx + (SatelliteTileDataSource.lonToTileX(b.lon, curZ) - ctx) * tileSizePx).toFloat()
-                            val py = (cy + (SatelliteTileDataSource.latToTileY(b.lat, curZ) - cty) * tileSizePx).toFloat()
-                            hypot(offset.x - px, offset.y - py) <= hitR
-                        }?.let { latestOnBookmark(it.id); return@detectTapGestures }
-
-                        val lat = SatelliteTileDataSource.tileYToLat(cty + (offset.y - cy) / tileSizePx, curZ)
-                        val lon = SatelliteTileDataSource.tileXToLon(ctx + (offset.x - cx) / tileSizePx, curZ)
-                        latestOnTap(lat, lon)
-                    },
-                    onLongPress = { offset ->
-                        val curZ = latestZoom
-                        val cx = size.width / 2f
-                        val cy = size.height / 2f
-                        val ctx = SatelliteTileDataSource.lonToTileX(latestLon, curZ)
-                        val cty = SatelliteTileDataSource.latToTileY(latestLat, curZ)
-                        val lat = SatelliteTileDataSource.tileYToLat(cty + (offset.y - cy) / tileSizePx, curZ)
-                        val lon = SatelliteTileDataSource.tileXToLon(ctx + (offset.x - cx) / tileSizePx, curZ)
-                        latestOnLongPress(lat, lon)
+                    )
+                }
+                .pointerInput(Unit) {
+                    var zoomAccum = 1f
+                    detectTransformGestures { _, pan, zoomChange, _ ->
+                        if (pan.x != 0f || pan.y != 0f) latestOnPan(pan.x, pan.y)
+                        if (zoomChange != 1f) {
+                            zoomAccum *= zoomChange
+                            when {
+                                zoomAccum >= 1.45f -> { latestOnZoom(1); zoomAccum = 1f }
+                                zoomAccum <= 0.68f -> { latestOnZoom(-1); zoomAccum = 1f }
+                            }
+                        }
                     }
-                )
-            }
-            .pointerInput(Unit) {
-                var zoomAccum = 1f
-                detectTransformGestures { _, pan, zoomChange, _ ->
-                    if (pan.x != 0f || pan.y != 0f) latestOnPan(pan.x, pan.y)
-                    if (zoomChange != 1f) {
-                        zoomAccum *= zoomChange
-                        when {
-                            zoomAccum >= 1.45f -> { latestOnZoom(1); zoomAccum = 1f }
-                            zoomAccum <= 0.68f -> { latestOnZoom(-1); zoomAccum = 1f }
+                }
+                .testTag("fallback_map_canvas")
+        ) {
+            @Suppress("UNUSED_EXPRESSION")
+            tileTick
+            val w = size.width
+            val h = size.height
+            val cx = w / 2f
+            val cy = h / 2f
+
+            val halfTilesX = (w / tileSizePx / 2.0) + 1.0
+            val halfTilesY = (h / tileSizePx / 2.0) + 1.0
+            for (ty in floor(centerTileY - halfTilesY).toInt().coerceAtLeast(0)..ceil(centerTileY + halfTilesY).toInt().coerceAtMost(maxTileIndex)) {
+                for (tx in floor(centerTileX - halfTilesX).toInt()..ceil(centerTileX + halfTilesX).toInt()) {
+                    val bmp = SatelliteTileDataSource.getCachedTile(tileBasemap, zoom, tx, ty)
+                    val left = (cx + (tx - centerTileX) * tileSizePx).roundToInt()
+                    val top = (cy + (ty - centerTileY) * tileSizePx).roundToInt()
+                    if (bmp != null) {
+                        drawImage(bmp.asImageBitmap(), dstOffset = IntOffset(left, top), dstSize = IntSize(258, 258))
+                    } else {
+                        drawRect(Color(0xFF0D1622), Offset(left.toFloat(), top.toFloat()), Size(256f, 256f))
+                        drawRect(CyanSecondary.copy(alpha = 0.08f), Offset(left.toFloat(), top.toFloat()), Size(256f, 256f), style = Stroke(1f))
+                    }
+                    if (showLabels) {
+                        SatelliteTileDataSource.getCachedLabelsTile(zoom, tx, ty)?.let { lblBmp ->
+                            drawImage(lblBmp.asImageBitmap(), dstOffset = IntOffset(left, top), dstSize = IntSize(258, 258))
                         }
                     }
                 }
             }
-            .testTag("fallback_map_canvas")
-    ) {
-        @Suppress("UNUSED_EXPRESSION")
-        tileTick
-        val w = size.width
-        val h = size.height
-        val cx = w / 2f
-        val cy = h / 2f
 
-        val halfTilesX = (w / tileSizePx / 2.0) + 1.0
-        val halfTilesY = (h / tileSizePx / 2.0) + 1.0
-        for (ty in floor(centerTileY - halfTilesY).toInt().coerceAtLeast(0)..ceil(centerTileY + halfTilesY).toInt().coerceAtMost(maxTileIndex)) {
-            for (tx in floor(centerTileX - halfTilesX).toInt()..ceil(centerTileX + halfTilesX).toInt()) {
-                val bmp = SatelliteTileDataSource.getCachedTile(tileBasemap, zoom, tx, ty)
-                val left = (cx + (tx - centerTileX) * tileSizePx).roundToInt()
-                val top = (cy + (ty - centerTileY) * tileSizePx).roundToInt()
-                if (bmp != null) {
-                    drawImage(bmp.asImageBitmap(), dstOffset = IntOffset(left, top), dstSize = IntSize(258, 258))
-                } else {
-                    drawRect(Color(0xFF0D1622), Offset(left.toFloat(), top.toFloat()), Size(256f, 256f))
-                    drawRect(CyanSecondary.copy(alpha = 0.08f), Offset(left.toFloat(), top.toFloat()), Size(256f, 256f), style = Stroke(1f))
-                }
-            }
-        }
-
-        fun geoToScreen(lat: Double, lon: Double): Offset {
-            val tx = SatelliteTileDataSource.lonToTileX(lon, zoom)
-            val ty = SatelliteTileDataSource.latToTileY(lat, zoom)
+            fun geoToScreen(lat: Double, lon: Double): Offset {
+                val tx = SatelliteTileDataSource.lonToTileX(lon, zoom)
+                val ty = SatelliteTileDataSource.latToTileY(lat, zoom)
             return Offset((cx + (tx - centerTileX) * tileSizePx).toFloat(), (cy + (ty - centerTileY) * tileSizePx).toFloat())
         }
 
@@ -301,5 +361,62 @@ fun FallbackTileMapCanvas(
         drawRect(bc, Offset(cx - halfBox, cy - halfBox), Size(boxPx, boxPx), style = Stroke(1.2f))
         drawCircle(CyanSecondary, 11f, Offset(cx, cy), style = Stroke(1.5f))
         drawCircle(CopperPrimaryBright, 2.5f, Offset(cx, cy))
+        }
+
+        if (loadedTilesInView == 0 && pendingTiles > 0) {
+            Surface(
+                color = SlateSurface.copy(alpha = 0.88f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(0.6.dp, CyanSecondary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(bottom = 140.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = CyanSecondary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "در حال دریافت تصاویر ماهواره‌ای…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        } else if (loadedTilesInView == 0 && failedTilesInView > 0 && pendingTiles == 0) {
+            Surface(
+                color = SlateSurface.copy(alpha = 0.92f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(0.7.dp, CoralAlert.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(bottom = 140.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "عدم دریافت تایل‌های نقشه (اینترنت یا پراکسی را بررسی کنید).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CoralAlert
+                    )
+                    TextButton(onClick = { retryToken++ }) {
+                        Text(
+                            text = "تلاش مجدد",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CyanSecondary
+                        )
+                    }
+                }
+            }
+        }
     }
 }

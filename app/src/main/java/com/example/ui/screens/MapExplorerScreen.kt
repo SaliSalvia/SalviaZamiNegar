@@ -259,6 +259,7 @@ fun MapExplorerScreen(
                 basemap = state.mapBasemap,
                 is3DTerrainEnabled = state.is3DTerrainEnabled,
                 terrainExaggeration = state.terrainExaggeration,
+                allowSoftwareWebGL = state.allowSoftwareWebGL,
                 cameraCommand = state.cameraCommand,
                 overlayBitmap = overlayBitmap,
                 overlayBounds = analysis?.rawGrid?.bounds,
@@ -375,7 +376,7 @@ fun MapExplorerScreen(
                                 state.mapEngineError?.ifBlank { "خطای کلید Google Maps — کلید را بررسی کنید." }
                                     ?: "خطای کلید Google Maps — کلید را بررسی کنید."
                             } else {
-                                "حالت پشتیبان دوبعدی فعال است (عدم دسترسی به WebGL/CDN)"
+                                "حالت نقشه پرسرعت دوبعدی فعال است (Esri · سازگار با این دستگاه)"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (gmapErr) CoralAlert else AmberCaution,

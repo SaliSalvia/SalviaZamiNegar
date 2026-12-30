@@ -108,6 +108,7 @@ data class MainUiState(
     val terrainExaggeration: Float = 1.55f,
     val mapLibreFailed: Boolean = false,
     val mapLibreReady: Boolean = false,
+    val allowSoftwareWebGL: Boolean = false,
     val mapEngineError: String? = null,
     val mapApiConfig: MapApiConfig = MapApiConfig(),
     val showMapApiSheet: Boolean = false,
@@ -297,7 +298,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun retryMapLibre3D() {
-        _uiState.update { it.copy(mapLibreFailed = false, mapLibreReady = false, mapEngineError = null) }
+        _uiState.update {
+            it.copy(
+                mapLibreFailed = false,
+                mapLibreReady = false,
+                allowSoftwareWebGL = true,
+                mapEngineError = null
+            )
+        }
     }
 
     fun setShowMapApiSheet(show: Boolean) {
@@ -312,6 +320,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showMapApiSheet = false,
                 mapLibreFailed = false,
                 mapLibreReady = false,
+                allowSoftwareWebGL = false,
                 mapEngineError = null,
                 userMessage = if (saved.useGoogleMaps) {
                     "Google Maps با کلید شما فعال شد."
@@ -330,6 +339,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showMapApiSheet = false,
                 mapLibreFailed = false,
                 mapLibreReady = false,
+                allowSoftwareWebGL = false,
                 mapEngineError = null,
                 userMessage = "کلید Google Maps حذف شد؛ نقشه رایگان فعال است."
             )
@@ -344,6 +354,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 mapApiConfig = saved,
                 mapLibreFailed = false,
                 mapLibreReady = false,
+                allowSoftwareWebGL = false,
                 mapEngineError = null,
                 userMessage = "بازگشت به نقشه رایگان انجام شد."
             )

@@ -30,17 +30,21 @@ import kotlin.math.tan
 object SatelliteTileDataSource {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(18, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
-    // Cache up to ~96 tiles (256x256 ARGB_8888 ~256KB each -> ~24MB max)
-    private val cache = object : LruCache<String, Bitmap>(96) {
+    // Cache up to ~112 tiles (256x256 ARGB_8888 ~256KB each -> ~28MB max)
+    private val cache = object : LruCache<String, Bitmap>(112) {
         override fun sizeOf(key: String, value: Bitmap): Int = 1
     }
 
     fun getCachedTile(basemap: MapBasemap, z: Int, x: Int, y: Int): Bitmap? {
         return cache.get("${basemap.name}/$z/$x/$y")
+    }
+
+    fun getCachedLabelsTile(z: Int, x: Int, y: Int): Bitmap? {
+        return cache.get("LABELS/$z/$x/$y")
     }
 
     suspend fun fetchTile(basemap: MapBasemap, z: Int, x: Int, y: Int): Bitmap? = withContext(Dispatchers.IO) {
@@ -50,25 +54,49 @@ object SatelliteTileDataSource {
         val key = "${basemap.name}/$z/$wrappedX/$clampedY"
         cache.get(key)?.let { return@withContext it }
 
-        val url = when (basemap) {
-            MapBasemap.SATELLITE, MapBasemap.HYBRID ->
-                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/$z/$clampedY/$wrappedX"
-            MapBasemap.TOPOGRAPHIC ->
-                "https://tile.opentopomap.org/$z/$wrappedX/$clampedY.png"
+        val candidateUrls = when (basemap) {
+            MapBasemap.SATELLITE, MapBasemap.HYBRID -> listOf(
+                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/$z/$clampedY/$wrappedX",
+                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/$z/$clampedY/$wrappedX",
+                "https://basemaps.cartocdn.com/rastertiles/voyager/$z/$wrappedX/$clampedY.png"
+            )
+            MapBasemap.TOPOGRAPHIC -> listOf(
+                "https://tile.opentopomap.org/$z/$wrappedX/$clampedY.png",
+                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/$z/$clampedY/$wrappedX",
+                "https://tile.openstreetmap.org/$z/$wrappedX/$clampedY.png"
+            )
         }
 
+        for (url in candidateUrls) {
+            val bmp = downloadBitmap(url)
+            if (bmp != null) {
+                cache.put(key, bmp)
+                return@withContext bmp
+            }
+        }
+        null
+    }
+
+    suspend fun fetchLabelsTile(z: Int, x: Int, y: Int): Bitmap? = withContext(Dispatchers.IO) {
+        val maxIdx = (1 shl z) - 1
+        val wrappedX = ((x % (maxIdx + 1)) + (maxIdx + 1)) % (maxIdx + 1)
+        val clampedY = y.coerceIn(0, maxIdx)
+        val key = "LABELS/$z/$wrappedX/$clampedY"
+        cache.get(key)?.let { return@withContext it }
+        val url = "https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/$z/$clampedY/$wrappedX"
+        downloadBitmap(url)?.also { cache.put(key, it) }
+    }
+
+    private fun downloadBitmap(url: String): Bitmap? {
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", "ZeminNegarHeritageAndroid/1.0")
             .build()
-
-        runCatching {
+        return runCatching {
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val bytes = resp.body?.bytes() ?: return@use null
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use null
-                cache.put(key, bmp)
-                bmp
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             }
         }.getOrNull()
     }
