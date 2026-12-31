@@ -1,51 +1,39 @@
 # بک‌اند پردازش ماهواره‌ای «زمین‌نگار میراث»
 
-این سرویس پایتون (`FastAPI + Rasterio`) با تکنیک **خواندن پنجره‌ای `COG`** و **ترکیب میانه چند تصویر کم‌ابر Sentinel-2 L2A** فقط محدوده موردنظر کاربر را پردازش می‌کند و روی **Altare (۴ گیگابایت رم، ۱۲۵٪ پردازنده، ۱۵ گیگابایت دیسک)** با یک دستور راه‌اندازی می‌شود.
+سرویس `FastAPI + Rasterio` برای پردازش پنجره‌ای داده‌های `COG`، ترکیب چند تصویر کم‌ابر `Sentinel-2 L2A` و خواندن محصول `InSAR`.
 
----
+## استقرار پیشنهادی روی Altare
 
-## راه‌اندازی خودکار روی Altare (یک دستور)
+برای پلن Always Free از **Altare App Hosting متصل به GitHub** استفاده کنید؛ اجرای Docker داخل Sandbox پشتیبانی نمی‌شود.
 
-### تنها کارهایی که نیاز به دخالت دستی دارند
-1. ساخت یک ساندباکس **Ubuntu / Debian** در پنل **Altare** (`console.altare.gg` ← `Create app → Sandboxes`).
-2. اجرای دستور زیر و در پایان **کپی کردن لینک اتصال سریع** داخل بخش **تنظیمات سرور** اپلیکیشن اندروید.
-3. *(اختیاری — فقط برای دامنه دائمی)* وارد کردن `TUNNEL_TOKEN` کلودفلر در حالت `--named`.
+مقادیر ساخت اپ:
+- Repository: `SaliSalvia/SalviaZamiNegar`
+- Branch: `main`
+- Root directory: `backend`
+- Runtime: `Python 3.11`
+- Install command: `pip install -r requirements.txt`
+- Start command: از `Procfile` یا در صورت نیاز:
+  `uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1`
+- Health check: `/health`
 
-بقیه مراحل (نصب خودکار `Docker` و `docker compose`، تشخیص رم و تنظیم پروفایل سخت‌افزاری، تکمیل متغیرهای بهینه دقت و ترکیب میانه، تولید تصادفی `API_BEARER_TOKEN`، راه‌اندازی تونل HTTPS کلودفلر، بررسی سلامت `STAC`/`InSAR`/تونل و ساخت لینک اتصال سریع اپلیکیشن) **کاملاً خودکار** انجام می‌شوند.
+### متغیرهای ضروری
+1. یک مقدار تصادفی قوی برای `API_BEARER_TOKEN` در App → Deployments → Settings → Variables/Secrets بسازید.
+2. از Storage → Postgres یک دیتابیس کوچک بسازید و آن را از بخش Connect to an app به این اپ متصل کنید. Altare متغیر `DATABASE_URL` را خودکار اضافه می‌کند.
+3. متغیرهای اختیاری پردازش را فقط وقتی لازم است تغییر دهید؛ مقادیر پیش‌فرض در `app/config.py` تعریف شده‌اند. برای پروفایل ۴ GiB می‌توان `S2_GRID_SIZE=96`، `INSAR_GRID_SIZE=64`، `GDAL_CACHEMAX=512` و `MAX_AOI_WIDTH_METERS=10000` را ثبت کرد.
 
-### دستور اجرا
-```bash
-cd backend
-chmod +x deploy-altare.sh
-./deploy-altare.sh
+پس از Deploy، `https://<app-name>.go.altare.global/health` را آزمایش کنید. سپس آدرس HTTPS و توکن را با قالب زیر به لینک اتصال اپ اندروید تبدیل کنید:
+
+```text
+zeminegar://connect?url=<URL-ENCODED-HTTPS-URL>&token=<URL-ENCODED-API-TOKEN>
 ```
 
-در پایان، یک لینک `zeminegar://connect?...` نمایش داده می‌شود؛ آن را کپی کنید و در اپلیکیشن اندروید وارد **تنظیمات سرور → جای‌گذاری سریع لینک اتصال سرور** شوید.
+برای Deployهای بعدی، سیاست Deploy خودکار شاخه `main` را فعال نگه دارید.
 
-### حالت دامنه دائمی (اختیاری)
-پس از ساخت Tunnel در Cloudflare Zero Trust و هدایت Public Hostname به `http://backend:8000`:
-```bash
-./deploy-altare.sh --named
-```
-می‌توانید توکن را به‌صورت امن هنگام درخواست وارد کنید یا از طریق `TUNNEL_TOKEN=... ./deploy-altare.sh --named` بدون تعامل بفرستید.
+## اجرای Docker در محیط‌های سازگار
 
----
+`Dockerfile`، `docker-compose.altare.yml` و `deploy-altare.sh` برای Linux host یا VM واقعی با Docker daemon هستند. **این اسکریپت‌ها را در Altare Sandbox اجرا نکنید**؛ Sandbox از Docker و Docker Compose پشتیبانی نمی‌کند.
 
-## دستورات خودکار نگهداری
-- نمایش مجدد آدرس، توکن و لینک اتصال سریع: `./deploy-altare.sh --env`
-- بررسی زنده سلامت، پروفایل دقت، منابع و دیسک: `./deploy-altare.sh --status`
-- به‌روزرسانی امن (پشتیبان‌گیری + دریافت git + بازسازی + تست): `./deploy-altare.sh --update`
-- کش محلی فایل نشست زمین ایران (`Zenodo`) روی دیسک سرور: `./deploy-altare.sh --cache-insar`
-- پشتیبان‌گیری دستی از دیتابیس SQLite (حفظ ۷ نسخه آخر): `./deploy-altare.sh --backup`
-- فعال‌سازی پشتیبان‌گیری خودکار روزانه (`cron`): `./deploy-altare.sh --enable-auto-backup`
-- نمایش لاگ زنده: `./deploy-altare.sh --logs`
-- توقف سرویس‌ها (بدون حذف دیتابیس یا کش InSAR): `./deploy-altare.sh --stop`
-
-> **نکته امنیتی:** فایل `backend/.env.altare` با مجوز `600` ذخیره می‌شود و در `.gitignore` و `.dockerignore` قرار دارد تا هیچ توکنی وارد گیت یا تصویر Docker نشود.
-
----
-
-## استقرار جایگزین روی Render (پلن رایگان ۵۱۲ مگابایت)
-1. مخزن پروژه (شامل `render.yaml`) را روی GitHub قرار دهید.
-2. در داشبورد Render گزینه **New → Blueprint** را انتخاب کنید.
-3. از بخش **Environment** مقدار تولیدشده `API_BEARER_TOKEN` و آدرس سرویس را در اپلیکیشن وارد کنید.
+## نگهداری و پشتیبان‌گیری
+- پشتیبان‌گیری PostgreSQL از تب Backups دیتابیس در Altare انجام می‌شود.
+- لاگ‌ها و وضعیت Deploy از کنسول App Hosting قابل مشاهده‌اند.
+- قبل از تغییرات مهم، یک Backup فوری از دیتابیس ایجاد کنید.
