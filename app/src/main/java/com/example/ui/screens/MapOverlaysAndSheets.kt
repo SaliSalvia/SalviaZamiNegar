@@ -452,7 +452,8 @@ fun BookmarkSaveDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 LtrMonoText(
                     text = String.format(Locale.US, "%.5f, %.5f", point.lat, point.lon) +
-                        (elevationMeters?.let { String.format(Locale.US, " · %.0fm", it) } ?: ""),
+                        (elevationMeters?.takeIf { it.isFinite() }?.let { String.format(Locale.US, " · %.0fm", it) } ?: "") +
+                        (slopeDeg?.takeIf { it.isFinite() }?.let { String.format(Locale.US, " · %.1f°", it) } ?: ""),
                     color = CyanSecondary
                 )
                 OutlinedTextField(

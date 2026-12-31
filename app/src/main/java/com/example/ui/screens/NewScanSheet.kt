@@ -43,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,8 +52,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.data.HeritagePresets
@@ -197,32 +200,34 @@ fun NewScanSheet(
                     .testTag("scan_name_input")
             )
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                OutlinedTextField(
-                    value = latText,
-                    onValueChange = { latText = it },
-                    label = { Text("عرض جغرافیایی (Lat)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                    singleLine = true,
-                    enabled = !fetchState.isLoading,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("scan_lat_input")
-                )
-                OutlinedTextField(
-                    value = lonText,
-                    onValueChange = { lonText = it },
-                    label = { Text("طول جغرافیایی (Lon)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                    singleLine = true,
-                    enabled = !fetchState.isLoading,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("scan_lon_input")
-                )
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = latText,
+                        onValueChange = { latText = it },
+                        label = { Text("عرض جغرافیایی (Lat)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                        singleLine = true,
+                        enabled = !fetchState.isLoading,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("scan_lat_input")
+                    )
+                    OutlinedTextField(
+                        value = lonText,
+                        onValueChange = { lonText = it },
+                        label = { Text("طول جغرافیایی (Lon)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                        singleLine = true,
+                        enabled = !fetchState.isLoading,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("scan_lon_input")
+                    )
+                }
             }
 
             OutlinedButton(
@@ -357,7 +362,9 @@ private fun readLastKnownLocation(context: Context): Pair<Double, Double>? {
     )
     for (p in providers) {
         val loc = runCatching { lm.getLastKnownLocation(p) }.getOrNull()
-        if (loc != null) return loc.latitude to loc.longitude
+        if (loc != null && loc.latitude.isFinite() && loc.longitude.isFinite()) {
+            return loc.latitude to loc.longitude
+        }
     }
     return null
 }

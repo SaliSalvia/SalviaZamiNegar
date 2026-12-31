@@ -450,7 +450,7 @@
       }
 
       const script = document.createElement('script');
-      script.src = 'https://maps.googleapis.com/maps/api/js?key=' + apiKey + '&language=fa&region=IR&v=weekly&callback=__initZeminGMap';
+      script.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(apiKey) + '&language=fa&region=IR&v=weekly&callback=__initZeminGMap';
       script.async = true;
       script.defer = true;
       script.onerror = function () {

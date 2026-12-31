@@ -642,7 +642,9 @@ fun Analysis2DScreen(
         }
 
         // Inspected cell telemetry card
-        state.inspectedPoint?.let { pt ->
+        state.inspectedPoint?.takeIf { pt ->
+            pt.row in 0 until analysis.rawGrid.rows && pt.col in 0 until analysis.rawGrid.cols
+        }?.let { pt ->
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = SlateSurfaceHigh),
@@ -1112,11 +1114,15 @@ private fun renderScalarGridBitmap(
     minV: Float,
     maxV: Float
 ): Bitmap {
+    if (grid.rows <= 0 || grid.cols <= 0 || grid.values.size < grid.rows * grid.cols) {
+        return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+    }
     val bmp = Bitmap.createBitmap(grid.cols, grid.rows, Bitmap.Config.ARGB_8888)
     val span = (maxV - minV).coerceAtLeast(1e-5f)
     val pixels = IntArray(grid.rows * grid.cols)
     for (i in pixels.indices) {
-        val t = ((grid.values[i] - minV) / span).coerceIn(0f, 1f)
+        val v = grid.values[i]
+        val t = if (v.isFinite()) ((v - minV) / span).coerceIn(0f, 1f) else 0f
         val c = if (layer == AnalysisLayer.HILLSHADE) {
             ScientificColormaps.grayscaleShade(t)
         } else {

@@ -214,11 +214,13 @@ fun MapExplorerScreen(
         } else {
             grid.minValue to grid.maxValue.coerceAtLeast(grid.minValue + 0.01f)
         }
+        if (grid.rows <= 0 || grid.cols <= 0 || grid.values.size < grid.rows * grid.cols) return@remember null
         val span = (maxV - minV).coerceAtLeast(1e-5f)
         val bmp = Bitmap.createBitmap(grid.cols, grid.rows, Bitmap.Config.ARGB_8888)
         val pixels = IntArray(grid.rows * grid.cols)
         for (i in pixels.indices) {
-            val t = ((grid.values[i] - minV) / span).coerceIn(0f, 1f)
+            val v = grid.values[i]
+            val t = if (v.isFinite()) ((v - minV) / span).coerceIn(0f, 1f) else 0f
             pixels[i] = (if (state.activeLayer == AnalysisLayer.HILLSHADE) {
                 ScientificColormaps.grayscaleShade(t)
             } else {
@@ -824,7 +826,9 @@ private fun readCurrentGpsLocation(context: Context): Pair<Double, Double>? {
     val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
     for (p in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)) {
         val loc = runCatching { lm.getLastKnownLocation(p) }.getOrNull()
-        if (loc != null) return loc.latitude to loc.longitude
+        if (loc != null && loc.latitude.isFinite() && loc.longitude.isFinite()) {
+            return loc.latitude to loc.longitude
+        }
     }
     return null
 }

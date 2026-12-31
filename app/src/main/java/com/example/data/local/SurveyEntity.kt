@@ -76,10 +76,10 @@ object GridEncoding {
         return encoded.split(";").mapNotNull { row ->
             val parts = row.split(",")
             if (parts.size == 4) {
-                val x = parts[0].toDoubleOrNull() ?: return@mapNotNull null
-                val y = parts[1].toDoubleOrNull() ?: return@mapNotNull null
-                val z = parts[2].toDoubleOrNull() ?: return@mapNotNull null
-                val v = parts[3].toDoubleOrNull() ?: return@mapNotNull null
+                val x = parts[0].toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@mapNotNull null
+                val y = parts[1].toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@mapNotNull null
+                val z = parts[2].toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@mapNotNull null
+                val v = parts[3].toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@mapNotNull null
                 FieldPoint3D(x, y, z, v)
             } else {
                 null
@@ -183,27 +183,37 @@ object GridEncoding {
             while (keys.hasNext()) {
                 val k = keys.next()
                 val o = root.getJSONObject(k)
+                val rows = o.getInt("rows")
+                val cols = o.getInt("cols")
                 val vals = decodeFloatArray(o.getString("vals"))
+                if (rows <= 0 || cols <= 0 || vals.size != rows * cols) continue
+                val minLat = o.getDouble("minLat")
+                val maxLat = o.getDouble("maxLat")
+                val minLon = o.getDouble("minLon")
+                val maxLon = o.getDouble("maxLon")
+                if (!minLat.isFinite() || !maxLat.isFinite() || !minLon.isFinite() || !maxLon.isFinite()) continue
                 val bounds = GeoBounds(
-                    minLat = o.getDouble("minLat"),
-                    maxLat = o.getDouble("maxLat"),
-                    minLon = o.getDouble("minLon"),
-                    maxLon = o.getDouble("maxLon")
+                    minLat = minLat,
+                    maxLat = maxLat,
+                    minLon = minLon,
+                    maxLon = maxLon
                 )
+                val minV = o.optDouble("minV", 0.0).let { if (it.isFinite()) it.toFloat() else 0f }
+                val maxV = o.optDouble("maxV", 1.0).let { if (it.isFinite()) it.toFloat() else 1f }
                 result[k] = RemoteRasterLayer(
                     layerName = o.optString("name", k),
                     source = o.optString("src"),
-                    resolutionMeters = o.optDouble("res", 20.0),
+                    resolutionMeters = o.optDouble("res", 20.0).let { if (it.isFinite()) it else 20.0 },
                     sceneDate = o.optString("date"),
-                    cloudCoverPct = if (o.has("cloud") && !o.isNull("cloud")) o.optDouble("cloud") else null,
+                    cloudCoverPct = if (o.has("cloud") && !o.isNull("cloud")) o.optDouble("cloud").takeIf { it.isFinite() } else null,
                     noteFa = o.optString("note"),
                     grid = ScalarGrid(
-                        rows = o.getInt("rows"),
-                        cols = o.getInt("cols"),
+                        rows = rows,
+                        cols = cols,
                         bounds = bounds,
                         values = vals,
-                        minValue = o.optDouble("minV", 0.0).toFloat(),
-                        maxValue = o.optDouble("maxV", 1.0).toFloat(),
+                        minValue = minV,
+                        maxValue = maxV,
                         unit = o.optString("unit")
                     )
                 )
@@ -225,9 +235,13 @@ object GridEncoding {
         if (encoded.isBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(encoded)
-            List(arr.length()) { i ->
-                val pair = arr.getJSONArray(i)
-                GeoPoint(lat = pair.getDouble(0), lon = pair.getDouble(1))
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val pair = arr.getJSONArray(i)
+                    val lat = pair.optDouble(0, Double.NaN)
+                    val lon = pair.optDouble(1, Double.NaN)
+                    if (lat.isFinite() && lon.isFinite()) add(GeoPoint(lat = lat, lon = lon))
+                }
             }
         }.getOrDefault(emptyList())
     }

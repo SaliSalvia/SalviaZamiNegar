@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AnalysisLayer
 import com.example.data.model.AnomalyKind
+import com.example.data.model.EvidenceGrade
 import com.example.data.model.FieldPoint3D
 import com.example.domain.ScientificColormaps
 import com.example.ui.MainUiState
@@ -67,9 +68,11 @@ import com.example.ui.components.LtrMonoText
 import com.example.ui.components.ModeBadge
 import com.example.ui.components.microGridBackdrop
 import com.example.ui.components.reticleCorners
+import com.example.ui.theme.AmberCaution
 import com.example.ui.theme.CopperPrimaryBright
 import com.example.ui.theme.CoralAlert
 import com.example.ui.theme.CyanSecondary
+import com.example.ui.theme.EmeraldValid
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.SlateVoid
@@ -149,6 +152,13 @@ fun Viewer3DScreen(
             fontWeight = FontWeight.Bold,
             color = Color.White
         )
+    }
+
+    val remoteMissing = when (state.activeLayer) {
+        AnalysisLayer.S2_NDMI -> survey.remoteLayers["s2_ndmi"] == null
+        AnalysisLayer.S2_SMTVI -> survey.remoteLayers["s2_smtv"] == null
+        AnalysisLayer.INSAR_VELOCITY -> survey.remoteLayers["insar_velocity"] == null
+        else -> false
     }
 
     val activeGrid = when (state.activeLayer) {
@@ -261,6 +271,21 @@ fun Viewer3DScreen(
                     )
                 }
             }
+            if (!showPointCloudMode && remoteMissing) {
+                Surface(
+                    color = AmberCaution.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(0.6.dp, AmberCaution.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                ) {
+                    Text(
+                        text = "لایه «${state.activeLayer.shortLabelFa}» هنوز از سرور دریافت نشده؛ روی بلوک ۳بعدی فعلاً MSRM نمایش داده می‌شود.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AmberCaution,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                    )
+                }
+            }
         }
 
         item {
@@ -329,11 +354,13 @@ fun Viewer3DScreen(
                                     colormap = state.colormap,
                                     project = ::project
                                 )
-                            } else {
+                            } else if (elevGrid.rows >= 2 && elevGrid.cols >= 2) {
                                 val stride = (elevGrid.rows / 24).coerceAtLeast(1)
-                                val meshR = ((elevGrid.rows - 1) / stride) + 1
-                                val meshC = ((elevGrid.cols - 1) / stride) + 1
+                                val meshR = (((elevGrid.rows - 1) / stride) + 1).coerceAtLeast(2)
+                                val meshC = (((elevGrid.cols - 1) / stride) + 1).coerceAtLeast(2)
                                 val maxR = (meshR * sliceFraction).toInt().coerceIn(2, meshR)
+                                val elevMaxR = (elevGrid.rows - 1).coerceAtLeast(1)
+                                val elevMaxC = (elevGrid.cols - 1).coerceAtLeast(1)
 
                                 val colorSpan = (colorMax - colorMin).coerceAtLeast(1e-5f)
                                 val zScale = 0.24f * state.verticalExaggeration
@@ -343,10 +370,10 @@ fun Viewer3DScreen(
                                 val quads = ArrayList<ProjectedQuad>((maxR - 1) * (meshC - 1) + 200)
 
                                 fun topNode(mr: Int, mc: Int): Triple<Offset, Float, Float> {
-                                    val gr = (mr * stride).coerceAtMost(elevGrid.rows - 1)
-                                    val gc = (mc * stride).coerceAtMost(elevGrid.cols - 1)
-                                    val nx = (gc.toFloat() / (elevGrid.cols - 1) * 2f - 1f)
-                                    val ny = (gr.toFloat() / (elevGrid.rows - 1) * 2f - 1f)
+                                    val gr = (mr * stride).coerceAtMost(elevMaxR)
+                                    val gc = (mc * stride).coerceAtMost(elevMaxC)
+                                    val nx = (gc.toFloat() / elevMaxC * 2f - 1f)
+                                    val ny = (gr.toFloat() / elevMaxR * 2f - 1f)
                                     val normH = ((elevGrid.get(gr, gc) - elevGrid.minValue) / elevSpan).coerceIn(0f, 1f)
                                     val z = (normH - 0.15f) * zScale
                                     val (off, depth, _) = project(nx, ny, z)
@@ -354,10 +381,10 @@ fun Viewer3DScreen(
                                 }
 
                                 fun baseNode(mr: Int, mc: Int): Pair<Offset, Float> {
-                                    val gr = (mr * stride).coerceAtMost(elevGrid.rows - 1)
-                                    val gc = (mc * stride).coerceAtMost(elevGrid.cols - 1)
-                                    val nx = (gc.toFloat() / (elevGrid.cols - 1) * 2f - 1f)
-                                    val ny = (gr.toFloat() / (elevGrid.rows - 1) * 2f - 1f)
+                                    val gr = (mr * stride).coerceAtMost(elevMaxR)
+                                    val gc = (mc * stride).coerceAtMost(elevMaxC)
+                                    val nx = (gc.toFloat() / elevMaxC * 2f - 1f)
+                                    val ny = (gr.toFloat() / elevMaxR * 2f - 1f)
                                     val (off, depth, _) = project(nx, ny, baseZ)
                                     return off to depth
                                 }
@@ -400,16 +427,16 @@ fun Viewer3DScreen(
                                         val dot = ((-dzdx * lx) + (-dzdy * ly) + (1f * lz)) / nLen
                                         val shade = (0.50f + 0.70f * dot.coerceAtLeast(0f)).coerceIn(0.60f, 1.18f)
 
-                                        val ar = ((gr.toFloat() / (elevGrid.rows - 1).coerceAtLeast(1)) * (activeGrid.rows - 1)).toInt()
+                                        val ar = ((gr.toFloat() / elevMaxR) * (activeGrid.rows - 1)).toInt()
                                             .coerceIn(0, activeGrid.rows - 1)
-                                        val ac = ((gc.toFloat() / (elevGrid.cols - 1).coerceAtLeast(1)) * (activeGrid.cols - 1)).toInt()
+                                        val ac = ((gc.toFloat() / elevMaxC) * (activeGrid.cols - 1)).toInt()
                                             .coerceIn(0, activeGrid.cols - 1)
                                         val tVal = ((activeGrid.get(ar, ac) - colorMin) / colorSpan).coerceIn(0f, 1f)
                                         val heatCol = ScientificColormaps.colorFor(tVal, state.colormap)
-                                        val baseCol = if (satBmp != null) {
-                                            val sx = (gc.toFloat() / (elevGrid.cols - 1) * (satBmp.width - 1)).toInt()
+                                        val baseCol = if (satBmp != null && satBmp.width > 0 && satBmp.height > 0) {
+                                            val sx = (gc.toFloat() / elevMaxC * (satBmp.width - 1)).toInt()
                                                 .coerceIn(0, satBmp.width - 1)
-                                            val sy = (gr.toFloat() / (elevGrid.rows - 1) * (satBmp.height - 1)).toInt()
+                                            val sy = (gr.toFloat() / elevMaxR * (satBmp.height - 1)).toInt()
                                                 .coerceIn(0, satBmp.height - 1)
                                             val satCol = Color(satBmp.getPixel(sx, sy))
                                             lerp(satCol, heatCol, heatmapBlend)
@@ -560,39 +587,75 @@ fun Viewer3DScreen(
                                     }
                                 }
 
-                                // 4) Vertical Glowing Telemetry Beacons with numeric rank labels
+                                // 4) Vertical Glowing Telemetry Beacons (unified with candidate numericId & grade colors when available)
                                 if (showBeacons) {
                                     val maxRowLimit = (elevGrid.rows * sliceFraction).toInt()
-                                    analysis.anomalies.take(8).forEachIndexed { idx, a ->
-                                        if (a.row >= maxRowLimit) return@forEachIndexed
-                                        val nx = a.col.toFloat() / (elevGrid.cols - 1) * 2f - 1f
-                                        val ny = a.row.toFloat() / (elevGrid.rows - 1) * 2f - 1f
-                                        val normH = ((elevGrid.get(a.row, a.col) - elevGrid.minValue) / elevSpan).coerceIn(0f, 1f)
-                                        val zSurf = (normH - 0.15f) * zScale
-                                        val zTop = zSurf + 0.28f
-                                        val (pSurf, _, persp) = project(nx, ny, zSurf)
-                                        val (pTop, _, _) = project(nx, ny, zTop)
-                                        val beaconCol = if (a.kind == AnomalyKind.MOUND) CoralAlert else CyanSecondary
-
-                                        drawLine(
-                                            color = beaconCol.copy(alpha = 0.85f),
-                                            start = pSurf,
-                                            end = pTop,
-                                            strokeWidth = 2.4f
-                                        )
-                                        drawCircle(color = beaconCol.copy(alpha = 0.28f), radius = 14f * persp, center = pTop)
-                                        drawCircle(color = Color(0xFF07111C), radius = 9.5f * persp, center = pTop)
-                                        drawCircle(color = beaconCol, radius = 9.5f * persp, center = pTop, style = Stroke(width = 2.0f))
-
-                                        val label = (idx + 1).toString()
-                                        val measured = textMeasurer.measure(label, style = beaconLabelStyle)
-                                        drawText(
-                                            textLayoutResult = measured,
-                                            topLeft = Offset(
-                                                pTop.x - measured.size.width / 2f,
-                                                pTop.y - measured.size.height / 2f
+                                    if (state.candidates.isNotEmpty()) {
+                                        state.candidates.take(10).forEach { cand ->
+                                            if (cand.row !in 0 until maxRowLimit || cand.col !in 0 until elevGrid.cols) return@forEach
+                                            val nx = cand.col.toFloat() / elevMaxC * 2f - 1f
+                                            val ny = cand.row.toFloat() / elevMaxR * 2f - 1f
+                                            val normH = ((elevGrid.get(cand.row, cand.col) - elevGrid.minValue) / elevSpan).coerceIn(0f, 1f)
+                                            val zSurf = (normH - 0.15f) * zScale
+                                            val zTop = zSurf + 0.28f
+                                            val (pSurf, _, persp) = project(nx, ny, zSurf)
+                                            val (pTop, _, _) = project(nx, ny, zTop)
+                                            val beaconCol = when (cand.grade) {
+                                                EvidenceGrade.STRONG -> EmeraldValid
+                                                EvidenceGrade.MEDIUM -> AmberCaution
+                                                EvidenceGrade.WEAK -> CoralAlert
+                                            }
+                                            drawLine(
+                                                color = beaconCol.copy(alpha = 0.85f),
+                                                start = pSurf,
+                                                end = pTop,
+                                                strokeWidth = 2.4f
                                             )
-                                        )
+                                            drawCircle(color = beaconCol.copy(alpha = 0.28f), radius = 14f * persp, center = pTop)
+                                            drawCircle(color = Color(0xFF07111C), radius = 9.5f * persp, center = pTop)
+                                            drawCircle(color = beaconCol, radius = 9.5f * persp, center = pTop, style = Stroke(width = 2.0f))
+
+                                            val measured = textMeasurer.measure(cand.numericId.toString(), style = beaconLabelStyle)
+                                            drawText(
+                                                textLayoutResult = measured,
+                                                topLeft = Offset(
+                                                    pTop.x - measured.size.width / 2f,
+                                                    pTop.y - measured.size.height / 2f
+                                                )
+                                            )
+                                        }
+                                    } else {
+                                        analysis.anomalies.take(8).forEachIndexed { idx, a ->
+                                            if (a.row !in 0 until maxRowLimit || a.col !in 0 until elevGrid.cols) return@forEachIndexed
+                                            val nx = a.col.toFloat() / elevMaxC * 2f - 1f
+                                            val ny = a.row.toFloat() / elevMaxR * 2f - 1f
+                                            val normH = ((elevGrid.get(a.row, a.col) - elevGrid.minValue) / elevSpan).coerceIn(0f, 1f)
+                                            val zSurf = (normH - 0.15f) * zScale
+                                            val zTop = zSurf + 0.28f
+                                            val (pSurf, _, persp) = project(nx, ny, zSurf)
+                                            val (pTop, _, _) = project(nx, ny, zTop)
+                                            val beaconCol = if (a.kind == AnomalyKind.MOUND) CoralAlert else CyanSecondary
+
+                                            drawLine(
+                                                color = beaconCol.copy(alpha = 0.85f),
+                                                start = pSurf,
+                                                end = pTop,
+                                                strokeWidth = 2.4f
+                                            )
+                                            drawCircle(color = beaconCol.copy(alpha = 0.28f), radius = 14f * persp, center = pTop)
+                                            drawCircle(color = Color(0xFF07111C), radius = 9.5f * persp, center = pTop)
+                                            drawCircle(color = beaconCol, radius = 9.5f * persp, center = pTop, style = Stroke(width = 2.0f))
+
+                                            val label = (idx + 1).toString()
+                                            val measured = textMeasurer.measure(label, style = beaconLabelStyle)
+                                            drawText(
+                                                textLayoutResult = measured,
+                                                topLeft = Offset(
+                                                    pTop.x - measured.size.width / 2f,
+                                                    pTop.y - measured.size.height / 2f
+                                                )
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -691,15 +754,30 @@ fun Viewer3DScreen(
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(CoralAlert))
-                            Text("برجستگی", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(CyanSecondary))
-                            Text("گودی/فرونشست", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (state.candidates.isNotEmpty()) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(EmeraldValid))
+                                Text("قوی", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(AmberCaution))
+                                Text("متوسط", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(CoralAlert))
+                                Text("ضعیف", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(CoralAlert))
+                                Text("برجستگی", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(CyanSecondary))
+                                Text("گودی/فرونشست", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Box(modifier = Modifier.width(12.dp).height(2.5.dp).background(CopperPrimaryBright))
@@ -796,17 +874,19 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPointCloud3D(
     colormap: com.example.data.model.ColormapKind,
     project: (Float, Float, Float) -> Triple<Offset, Float, Float>
 ) {
-    val minX = points.minOf { it.x }
-    val maxX = points.maxOf { it.x }.coerceAtLeast(minX + 1e-6)
-    val minY = points.minOf { it.y }
-    val maxY = points.maxOf { it.y }.coerceAtLeast(minY + 1e-6)
-    val minZ = points.minOf { it.zDepth }
-    val maxZ = points.maxOf { it.zDepth }.coerceAtLeast(minZ + 1e-6)
-    val minV = points.minOf { it.value }
-    val maxV = points.maxOf { it.value }.coerceAtLeast(minV + 1e-6)
+    val finitePoints = points.filter { it.x.isFinite() && it.y.isFinite() && it.zDepth.isFinite() && it.value.isFinite() }
+    if (finitePoints.isEmpty()) return
+    val minX = finitePoints.minOf { it.x }
+    val maxX = finitePoints.maxOf { it.x }.coerceAtLeast(minX + 1e-6)
+    val minY = finitePoints.minOf { it.y }
+    val maxY = finitePoints.maxOf { it.y }.coerceAtLeast(minY + 1e-6)
+    val minZ = finitePoints.minOf { it.zDepth }
+    val maxZ = finitePoints.maxOf { it.zDepth }.coerceAtLeast(minZ + 1e-6)
+    val minV = finitePoints.minOf { it.value }
+    val maxV = finitePoints.maxOf { it.value }.coerceAtLeast(minV + 1e-6)
 
     val yCut = minY + (maxY - minY) * sliceFraction
-    val drawItems = points.filter { it.y <= yCut }.map { p ->
+    val drawItems = finitePoints.filter { it.y <= yCut }.map { p ->
         val nx = ((p.x - minX) / (maxX - minX) * 2.0 - 1.0).toFloat()
         val ny = ((p.y - minY) / (maxY - minY) * 2.0 - 1.0).toFloat()
         val nz = (0.5 - (p.zDepth - minZ) / (maxZ - minZ)).toFloat() * 0.4f * exag

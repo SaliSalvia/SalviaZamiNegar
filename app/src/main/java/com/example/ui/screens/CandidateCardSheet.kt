@@ -80,9 +80,9 @@ fun CandidateCardSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedDecision by remember(candidate.key) { mutableStateOf(candidate.reviewDecision) }
     var reasonText by remember(candidate.key) { mutableStateOf(candidate.reviewReason) }
-    var showReportForm by remember { mutableStateOf(false) }
-    var findingType by remember { mutableStateOf("آثار سطحی مشهود") }
-    var observationText by remember { mutableStateOf("") }
+    var showReportForm by remember(candidate.key) { mutableStateOf(false) }
+    var findingType by remember(candidate.key) { mutableStateOf("آثار سطحی مشهود") }
+    var observationText by remember(candidate.key) { mutableStateOf("") }
 
     val gradeColor = when (candidate.grade) {
         EvidenceGrade.STRONG -> EmeraldValid
@@ -339,6 +339,7 @@ fun CandidateCardSheet(
                             showReportForm = false
                         }
                     },
+                    enabled = observationText.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = CyanSecondary),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier

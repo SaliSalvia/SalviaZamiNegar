@@ -71,9 +71,9 @@ object ScientificCatalog {
             validityLevel = "معتبر برای فرونشست منطقه‌ای",
             isValidForSubsurfaceVoid = false,
             isValidForMetal = false,
-            isSupportedInApp = false,
+            isSupportedInApp = true,
             summaryFa = "با مقایسه تصاویر راداری ماهواره در زمان‌های مختلف، تغییرات و فرونشست‌های میلی‌متری سطح زمین بالای تونل‌های بزرگ یا آبخوان‌ها را پایش می‌کند.",
-            limitationFa = "نیازمند پردازش تخصصی دسکتاپ/ابری (مانند SNAP یا Google Earth Engine) است و مستقیم فلز را نمی‌بیند."
+            limitationFa = "با اتصال به سرور پردازش خارجی (فایل GeoTIFF/COG نشست زمین) در تنظیمات اپلیکیشن دریافت می‌شود و مستقیم فلز یا حفره کوچک زیرسطحی را نمی‌بیند."
         )
     )
 }
