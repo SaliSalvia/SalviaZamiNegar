@@ -50,7 +50,12 @@ app.add_middleware(
 def verify_token(authorization: Optional[str] = Header(default=None)):
     expected = settings.API_BEARER_TOKEN
     if not expected:
-        return
+        # Never silently disable authentication in a deployed environment.
+        # Keep /health public, but fail closed for every protected endpoint.
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="احراز هویت سرور پیکربندی نشده است؛ API_BEARER_TOKEN را تنظیم کنید.",
+        )
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

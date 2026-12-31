@@ -265,7 +265,8 @@ def _read_scl_valid_mask(
     """
     Reads Sentinel-2 Scene Classification Layer (SCL) over the exact AOI window.
     Always uses nearest-neighbor resampling for discrete class IDs.
-    Masks: 0=nodata, 1=saturated/defective, 3=cloud shadow, 8=cloud med, 9=cloud high, 10=cirrus, 11=snow/ice.
+    Conservative land-only mask: retain SCL classes 4 (vegetation) and 5 (bare soil);
+    reject nodata, defective, dark/shadow, water, unclassified, cloud and snow classes.
     """
     href = asset_obj.href
     with rasterio.Env(**_gdal_env()):
@@ -285,7 +286,9 @@ def _read_scl_valid_mask(
                 boundless=True,
                 fill_value=0,
             )
-            bad_classes = (0, 1, 3, 8, 9, 10, 11)
+            # Keep only confident land classes 4 (vegetation) and 5 (bare soil).
+            # Mask nodata, defective, dark/shadow, water, unclassified, cloud and snow.
+            bad_classes = (0, 1, 2, 3, 6, 7, 8, 9, 10, 11)
             cloud_classes = (3, 8, 9, 10)
             valid = ~np.isin(scl, bad_classes)
             cloud_pct = float(np.mean(np.isin(scl, cloud_classes)) * 100.0)
@@ -347,16 +350,32 @@ def compute_sentinel2_indices(
             nir = _read_band_window(assets["nir"], min_lon, min_lat, max_lon, max_lat, out_shape)
             swir16 = _read_band_window(assets["swir16"], min_lon, min_lat, max_lon, max_lat, out_shape)
 
-            tile_cloud = float(scene.properties.get("eo:cloud_cover", 0.0))
-            aoi_cloud_pct = tile_cloud
-            scl_mask = np.ones(out_shape, dtype=bool)
-            if "scl" in assets:
-                try:
-                    scl_mask, aoi_cloud_pct = _read_scl_valid_mask(
-                        assets["scl"], min_lon, min_lat, max_lon, max_lat, out_shape
-                    )
-                except Exception:
-                    scl_mask = np.ones(out_shape, dtype=bool)
+            # Cloud metadata must remain explicit and valid; missing metadata is
+            # never interpreted as a cloud-free scene.
+            try:
+                tile_cloud = float(scene.properties.get("eo:cloud_cover"))
+            except (TypeError, ValueError):
+                continue
+            if not np.isfinite(tile_cloud) or not 0.0 <= tile_cloud <= 100.0:
+                continue
+
+            # SCL is mandatory for this moisture composite. If the asset is
+            # absent or unreadable, skip the scene instead of treating every
+            # pixel as valid (fail-open masking creates false anomalies).
+            if "scl" not in assets:
+                continue
+            try:
+                scl_mask, aoi_cloud_pct = _read_scl_valid_mask(
+                    assets["scl"], min_lon, min_lat, max_lon, max_lat, out_shape
+                )
+            except Exception:
+                continue
+            if (
+                scl_mask.shape != out_shape
+                or not np.isfinite(aoi_cloud_pct)
+                or not 0.0 <= aoi_cloud_pct <= 100.0
+            ):
+                continue
 
             valid_base = scl_mask & np.isfinite(red) & np.isfinite(nir) & np.isfinite(swir16)
             scene_valid_pct = float(np.mean(valid_base) * 100.0)

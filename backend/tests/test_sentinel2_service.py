@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import unittest
 from datetime import datetime, timezone
+
+import numpy as np
 from types import SimpleNamespace
 from unittest import mock
 
-from app.services.sentinel2_service import _search_scenes
+from app.services.sentinel2_service import _search_scenes, compute_sentinel2_indices
 
 
 class Sentinel2CloudCoverTests(unittest.TestCase):
@@ -85,6 +87,47 @@ class Sentinel2CloudCoverTests(unittest.TestCase):
 
         self.assertEqual([item.id for item in selected], ["later-clear"])
         self.assertNotIn("max_items", client.search.call_args_list[1].kwargs)
+
+    def test_scene_without_scl_asset_is_excluded_from_composite(self):
+        scene = SimpleNamespace(
+            id="no-scl",
+            properties={"eo:cloud_cover": 3.0},
+            datetime=datetime(2026, 12, 31, tzinfo=timezone.utc),
+            assets={"red": object(), "nir": object(), "swir16": object()},
+        )
+        with mock.patch(
+            "app.services.sentinel2_service._find_candidate_scenes",
+            return_value=([scene], False, 15.0),
+        ), mock.patch(
+            "app.services.sentinel2_service._read_band_window",
+            return_value=np.full((16, 16), 0.2, dtype=np.float32),
+        ):
+            layers, message = compute_sentinel2_indices(35.0, 35.01, 51.0, 51.01, grid_size=16)
+
+        self.assertEqual(layers, [])
+        self.assertIn("معتبر", message)
+
+    def test_scene_with_unreadable_scl_is_excluded_from_composite(self):
+        scene = SimpleNamespace(
+            id="broken-scl",
+            properties={"eo:cloud_cover": 3.0},
+            datetime=datetime(2026, 12, 31, tzinfo=timezone.utc),
+            assets={"red": object(), "nir": object(), "swir16": object(), "scl": object()},
+        )
+        with mock.patch(
+            "app.services.sentinel2_service._find_candidate_scenes",
+            return_value=([scene], False, 15.0),
+        ), mock.patch(
+            "app.services.sentinel2_service._read_band_window",
+            return_value=np.full((16, 16), 0.2, dtype=np.float32),
+        ), mock.patch(
+            "app.services.sentinel2_service._read_scl_valid_mask",
+            side_effect=RuntimeError("SCL read failed"),
+        ):
+            layers, message = compute_sentinel2_indices(35.0, 35.01, 51.0, 51.01, grid_size=16)
+
+        self.assertEqual(layers, [])
+        self.assertIn("معتبر", message)
 
     def test_fallback_scan_is_bounded(self):
         scanned = []
