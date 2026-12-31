@@ -26,7 +26,7 @@ from .services.agentmail_service import (
     InvalidWebhookSignature,
     get_agentmail_adapter,
 )
-from .services.insar_service import check_insar_coverage, compute_insar_window
+from .services.insar_service import check_insar_coverage, compute_insar_window, get_insar_source_mode
 from .services.sentinel2_service import check_sentinel2_coverage, compute_sentinel2_indices
 from .services.storage_cache import upload_layer_json_if_configured
 
@@ -69,7 +69,7 @@ class AreaCreateRequest(BaseModel):
     max_lat: float = Field(ge=-80.0, le=80.0)
     min_lon: float = Field(ge=-180.0, le=180.0)
     max_lon: float = Field(ge=-180.0, le=180.0)
-    area_width_meters: float = Field(default=1000.0, gt=50.0, le=10000.0)
+    area_width_meters: float = Field(default=1000.0, gt=50.0, le=50000.0)
 
 
 class JobCreateRequest(BaseModel):
@@ -106,7 +106,15 @@ def health():
         "s2_grid_size": settings.S2_GRID_SIZE,
         "insar_grid_size": settings.INSAR_GRID_SIZE,
         "max_aoi_width_meters": int(settings.MAX_AOI_WIDTH_METERS),
+        "s2_composite_scenes": settings.S2_COMPOSITE_SCENES,
+        "s2_max_cloud_cover": settings.MAX_CLOUD_COVER,
+        "s2_fallback_cloud_cover": settings.S2_FALLBACK_CLOUD_COVER,
+        "s2_days_back": settings.S2_DAYS_BACK,
+        "s2_min_valid_pixel_pct": settings.S2_MIN_VALID_PIXEL_PCT,
+        "s2_bare_soil_ndvi_max": settings.S2_BARE_SOIL_NDVI_MAX,
+        "s2_resampling": settings.S2_RESAMPLING,
         "insar_configured": bool(settings.INSAR_VELOCITY_TIFF_URL),
+        "insar_source_mode": get_insar_source_mode(),
         "firebase_storage_cache": bool(settings.FIREBASE_STORAGE_BUCKET),
     }
 
@@ -330,19 +338,25 @@ def get_job(job_id: str, db: Session = Depends(get_db)):
     job = db.query(JobModel).filter(JobModel.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="کار پردازشی یافت نشد.")
+    try:
+        produced = json.loads(job.produced_layers_json or "[]")
+    except ValueError:
+        produced = []
     return {
         "job_id": job.id,
         "area_id": job.area_id,
         "status": job.status,
         "progress": job.progress,
         "message": job.message,
-        "produced_layers": json.loads(job.produced_layers_json or "[]"),
+        "produced_layers": produced,
         "error": job.error_text,
     }
 
 
 @app.get("/jobs/{job_id}/layers/{layer_name}", dependencies=[Depends(verify_token)])
 def get_job_layer(job_id: str, layer_name: str, db: Session = Depends(get_db)):
+    if layer_name not in {"s2_ndmi", "s2_smtv", "insar_velocity"}:
+        raise HTTPException(status_code=404, detail="نام لایه معتبر نیست.")
     row = (
         db.query(LayerOutputModel)
         .filter(LayerOutputModel.job_id == job_id, LayerOutputModel.layer_name == layer_name)
@@ -350,7 +364,10 @@ def get_job_layer(job_id: str, layer_name: str, db: Session = Depends(get_db)):
     )
     if not row:
         raise HTTPException(status_code=404, detail="لایه مورد نظر تولید نشده است.")
-    payload = json.loads(row.payload_json)
+    try:
+        payload = json.loads(row.payload_json)
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail="داده ذخیره‌شده لایه آسیب دیده است.") from exc
     if row.storage_uri:
         payload["storage_uri"] = row.storage_uri
     return payload
@@ -377,6 +394,8 @@ def save_review(candidate_key: str, req: ReviewCreateRequest, db: Session = Depe
 
 @app.post("/field-reports", dependencies=[Depends(verify_token)])
 def save_field_report(req: FieldReportCreateRequest, db: Session = Depends(get_db)):
+    if not (math.isfinite(req.lat) and math.isfinite(req.lon)):
+        raise HTTPException(status_code=400, detail="مختصات گزارش میدانی نامعتبر است.")
     existing = db.query(FieldReportModel).filter(FieldReportModel.client_uuid == req.client_uuid).first()
     if existing:
         return {"ok": True, "id": existing.id, "duplicate": True}

@@ -57,6 +57,9 @@ jobs:
             echo "::warning::KEYSTORE_BASE64 secret is not set; building debug APK instead."
           fi
 
+      - name: Run Android Unit Tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+
       - name: Assemble APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/keystore/zeminegar-release.p12
@@ -79,7 +82,7 @@ jobs:
           retention-days: 30
 
   backend-check:
-    name: Check Python Backend Syntax
+    name: Check Python Backend & Deploy Script
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -92,10 +95,15 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Verify backend syntax and required files
+      - name: Verify backend syntax, scripts, and unit tests
         run: |
           test -f backend/Dockerfile
           test -f backend/requirements.txt
+          test -f backend/docker-compose.altare.yml
+          test -f backend/deploy-altare.sh
+          test -f backend/altare.env.example
           test -f render.yaml
-          python3 -m py_compile backend/app/*.py backend/app/services/*.py
+          bash -n backend/deploy-altare.sh
+          python3 -m py_compile backend/app/*.py backend/app/services/*.py backend/tests/test_altare_config.py
+          python3 -m unittest -v backend/tests/test_altare_config.py
           echo "Backend check passed."

@@ -16,7 +16,22 @@ services:
       INSAR_GRID_SIZE: ${INSAR_GRID_SIZE:-64}
       TARGET_GRID_SIZE: ${TARGET_GRID_SIZE:-96}
       MAX_AOI_WIDTH_METERS: ${MAX_AOI_WIDTH_METERS:-10000}
-      GDAL_CACHEMAX: ${GDAL_CACHEMAX:-256}
+      MAX_CLOUD_COVER: ${MAX_CLOUD_COVER:-15}
+      S2_FALLBACK_CLOUD_COVER: ${S2_FALLBACK_CLOUD_COVER:-30}
+      S2_DAYS_BACK: ${S2_DAYS_BACK:-365}
+      S2_MAX_ITEMS: ${S2_MAX_ITEMS:-24}
+      S2_COMPOSITE_SCENES: ${S2_COMPOSITE_SCENES:-3}
+      S2_MIN_VALID_PIXEL_PCT: ${S2_MIN_VALID_PIXEL_PCT:-45}
+      S2_BARE_SOIL_NDVI_MAX: ${S2_BARE_SOIL_NDVI_MAX:-0.30}
+      S2_BARE_SOIL_MIN_PCT: ${S2_BARE_SOIL_MIN_PCT:-10}
+      S2_RESAMPLING: ${S2_RESAMPLING:-bilinear}
+      STAC_API_URL: ${STAC_API_URL:-https://earth-search.aws.element84.com/v1}
+      INSAR_VELOCITY_TIFF_URL: ${INSAR_VELOCITY_TIFF_URL:-https://zenodo.org/records/10815578/files/Iran_subsidence_rate_2014-2020_Sentinel-1_InSAR_desc_v1.0.0.tif?download=1}
+      INSAR_HTTP_TIMEOUT: ${INSAR_HTTP_TIMEOUT:-25}
+      GDAL_CACHEMAX: ${GDAL_CACHEMAX:-512}
+      GDAL_HTTP_TIMEOUT: ${GDAL_HTTP_TIMEOUT:-30}
+      GDAL_HTTP_MAX_RETRY: ${GDAL_HTTP_MAX_RETRY:-3}
+      GDAL_HTTP_RETRY_DELAY: ${GDAL_HTTP_RETRY_DELAY:-2}
       OMP_NUM_THREADS: ${OMP_NUM_THREADS:-2}
       OPENBLAS_NUM_THREADS: ${OPENBLAS_NUM_THREADS:-2}
     # No public port mapping: only cloudflared reaches port 8000 over the internal Docker network.
@@ -26,8 +41,8 @@ services:
       - zeminegar_data:/data
     networks:
       - zeminegar_net
-    mem_limit: 3072m
-    mem_reservation: 512m
+    mem_limit: ${BACKEND_MEM_LIMIT:-3072m}
+    mem_reservation: ${BACKEND_MEM_RESERVATION:-512m}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
       interval: 30s

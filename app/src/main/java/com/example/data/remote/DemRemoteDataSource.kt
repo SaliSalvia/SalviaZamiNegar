@@ -180,7 +180,7 @@ class DemRemoteDataSource {
             val lats = listOf(clampedLat, clampedLat + dLat, clampedLat - dLat, clampedLat, clampedLat)
             val lons = listOf(clampedLon, clampedLon, clampedLon, clampedLon + dLon, clampedLon - dLon)
             val elevs = fetchOpenMeteoElevations(lats, lons)
-            if (elevs.size < 5) throw IOException("پاسخ ناقص Open-Meteo")
+            if (elevs.size < 5 || elevs.take(5).any { !it.isFinite() }) throw IOException("پاسخ ناقص Open-Meteo")
             buildTelemetry(
                 lat = clampedLat,
                 lon = clampedLon,
@@ -478,21 +478,22 @@ class DemRemoteDataSource {
         }
 
         val coarseElevs = fetchOpenMeteoElevations(lats, lons)
-        if (coarseElevs.size != coarseSize * coarseSize) {
-            throw IOException("تعداد نقاط دریافت‌شده از Open-Meteo ناقص است")
+        if (coarseElevs.size != coarseSize * coarseSize || coarseElevs.any { !it.isFinite() }) {
+            throw IOException("تعداد نقاط معتبر دریافت‌شده از Open-Meteo ناقص است")
         }
 
         val values = FloatArray(targetSize * targetSize)
         var minV = Float.POSITIVE_INFINITY
         var maxV = Float.NEGATIVE_INFINITY
+        val safeTargetDenom = (targetSize - 1).coerceAtLeast(1)
 
         for (r in 0 until targetSize) {
-            val fy = r.toFloat() / (targetSize - 1) * (coarseSize - 1)
+            val fy = r.toFloat() / safeTargetDenom * (coarseSize - 1)
             val y0 = floor(fy).toInt().coerceIn(0, coarseSize - 1)
             val y1 = (y0 + 1).coerceAtMost(coarseSize - 1)
             val dy = fy - y0
             for (c in 0 until targetSize) {
-                val fx = c.toFloat() / (targetSize - 1) * (coarseSize - 1)
+                val fx = c.toFloat() / safeTargetDenom * (coarseSize - 1)
                 val x0 = floor(fx).toInt().coerceIn(0, coarseSize - 1)
                 val x1 = (x0 + 1).coerceAtMost(coarseSize - 1)
                 val dx = fx - x0
@@ -505,9 +506,12 @@ class DemRemoteDataSource {
                 val bot = e01 + (e11 - e01) * dx
                 val v = top + (bot - top) * dy
                 values[r * targetSize + c] = v
-                if (v < minV) minV = v
-                if (v > maxV) maxV = v
+                if (v.isFinite() && v < minV) minV = v
+                if (v.isFinite() && v > maxV) maxV = v
             }
+        }
+        if (!minV.isFinite() || !maxV.isFinite()) {
+            throw IOException("داده‌های ارتفاعی Open-Meteo نامعتبر است")
         }
 
         return ScalarGrid(
@@ -536,7 +540,7 @@ class DemRemoteDataSource {
             val bodyStr = resp.body?.string() ?: throw IOException("Empty Open-Meteo response")
             val json = JSONObject(bodyStr)
             val arr = json.getJSONArray("elevation")
-            return List(arr.length()) { i -> arr.getDouble(i) }
+            return List(arr.length()) { i -> if (arr.isNull(i)) Double.NaN else arr.optDouble(i, Double.NaN) }
         }
     }
 

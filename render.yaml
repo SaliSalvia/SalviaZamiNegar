@@ -17,7 +17,47 @@ services:
       - key: STAC_API_URL
         value: https://earth-search.aws.element84.com/v1
       - key: INSAR_VELOCITY_TIFF_URL
-        value: ""
+        value: https://zenodo.org/records/10815578/files/Iran_subsidence_rate_2014-2020_Sentinel-1_InSAR_desc_v1.0.0.tif?download=1
+      - key: S2_GRID_SIZE
+        value: "48"
+      - key: INSAR_GRID_SIZE
+        value: "32"
+      - key: TARGET_GRID_SIZE
+        value: "64"
+      - key: MAX_AOI_WIDTH_METERS
+        value: "5000"
+      - key: MAX_CLOUD_COVER
+        value: "15"
+      - key: S2_FALLBACK_CLOUD_COVER
+        value: "30"
+      - key: S2_DAYS_BACK
+        value: "365"
+      - key: S2_MAX_ITEMS
+        value: "24"
+      - key: S2_COMPOSITE_SCENES
+        value: "3"
+      - key: S2_MIN_VALID_PIXEL_PCT
+        value: "45"
+      - key: S2_BARE_SOIL_NDVI_MAX
+        value: "0.30"
+      - key: S2_BARE_SOIL_MIN_PCT
+        value: "10"
+      - key: S2_RESAMPLING
+        value: bilinear
+      - key: GDAL_CACHEMAX
+        value: "64"
+      - key: GDAL_HTTP_TIMEOUT
+        value: "30"
+      - key: GDAL_HTTP_MAX_RETRY
+        value: "3"
+      - key: GDAL_HTTP_RETRY_DELAY
+        value: "2"
+      - key: INSAR_HTTP_TIMEOUT
+        value: "25"
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"
       - key: FIREBASE_STORAGE_BUCKET
         value: ""
       - key: GOOGLE_APPLICATION_CREDENTIALS_JSON

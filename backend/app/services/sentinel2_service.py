@@ -1,12 +1,13 @@
 """
 Real Sentinel-2 L2A windowed reader using Element 84 Earth Search STAC API.
-Reads ONLY the byte-range window covering the user's AOI (1-5 km), keeping
-peak memory well under Render's 512 MB limit.
-Produces scientifically valid NDMI and SMTVI (bare-soil moisture & stress) grids.
+Reads ONLY the byte-range windows covering the user's AOI and combines up to
+S2_COMPOSITE_SCENES cloud-masked scenes via pixel-wise nan-median compositing
+to suppress residual cloud shadows, transient irrigation, and sensor noise.
 """
 
 from __future__ import annotations
 
+import warnings
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -21,58 +22,125 @@ from shapely.geometry import box
 from ..config import settings
 
 
-def _find_best_scene(
-    min_lon: float,
-    min_lat: float,
-    max_lon: float,
-    max_lat: float,
-    days_back: int = 120,
-    max_cloud: float = 30.0,
-):
-    client = Client.open(settings.STAC_API_URL)
-    end_dt = datetime.now(timezone.utc)
-    start_dt = end_dt - timedelta(days=days_back)
-    aoi = box(min_lon, min_lat, max_lon, max_lat)
+def _get_resampling_enum(name: str) -> Resampling:
+    mapping = {
+        "bilinear": Resampling.bilinear,
+        "nearest": Resampling.nearest,
+        "average": Resampling.average,
+        "cubic": Resampling.cubic,
+    }
+    return mapping.get((name or "").strip().lower(), Resampling.bilinear)
 
+
+def _gdal_env() -> Dict[str, str]:
+    return {
+        "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
+        "CPL_VSIL_CURL_ALLOWED_EXTENSIONS": ".tif,.tiff,.TIF,.TIFF",
+        "GDAL_HTTP_TIMEOUT": str(settings.GDAL_HTTP_TIMEOUT),
+        "GDAL_HTTP_MAX_RETRY": str(settings.GDAL_HTTP_MAX_RETRY),
+        "GDAL_HTTP_RETRY_DELAY": str(settings.GDAL_HTTP_RETRY_DELAY),
+        "GDAL_CACHEMAX": str(settings.GDAL_CACHEMAX),
+    }
+
+
+def _search_scenes(
+    client: Client,
+    aoi_geojson: Dict[str, Any],
+    start_dt: datetime,
+    end_dt: datetime,
+    max_cloud: float,
+    max_items: int,
+) -> List[Any]:
     search = client.search(
         collections=["sentinel-2-l2a"],
-        intersects=aoi.__geo_interface__,
+        intersects=aoi_geojson,
         datetime=f"{start_dt.strftime('%Y-%m-%d')}/{end_dt.strftime('%Y-%m-%d')}",
         query={"eo:cloud_cover": {"lt": max_cloud}},
-        max_items=8,
+        max_items=max_items,
     )
     items = list(search.items())
-    if not items:
-        return None
-    # Sort by lowest cloud cover first, then most recent date
     items.sort(
         key=lambda it: (
             float(it.properties.get("eo:cloud_cover", 100.0)),
             -(it.datetime.timestamp() if it.datetime else 0.0),
         )
     )
-    return items[0]
+    return items
+
+
+def _find_candidate_scenes(
+    min_lon: float,
+    min_lat: float,
+    max_lon: float,
+    max_lat: float,
+    limit: Optional[int] = None,
+    days_back: Optional[int] = None,
+    strict_cloud: Optional[float] = None,
+    fallback_cloud: Optional[float] = None,
+) -> Tuple[List[Any], bool, float]:
+    """
+    Returns (selected_items, used_fallback, applied_cloud_cap).
+    Tries strict cloud threshold first; falls back only when zero strict scenes match.
+    """
+    max_n = max(1, limit if limit is not None else settings.S2_COMPOSITE_SCENES)
+    lookback = max(14, days_back if days_back is not None else settings.S2_DAYS_BACK)
+    cap_strict = strict_cloud if strict_cloud is not None else settings.MAX_CLOUD_COVER
+    cap_fallback = max(
+        cap_strict,
+        fallback_cloud if fallback_cloud is not None else settings.S2_FALLBACK_CLOUD_COVER,
+    )
+    max_items = max(max_n, settings.S2_MAX_ITEMS)
+
+    client = Client.open(settings.STAC_API_URL)
+    end_dt = datetime.now(timezone.utc)
+    start_dt = end_dt - timedelta(days=lookback)
+    aoi = box(min_lon, min_lat, max_lon, max_lat).__geo_interface__
+
+    items = _search_scenes(client, aoi, start_dt, end_dt, cap_strict, max_items)
+    if items:
+        return items[:max_n], False, cap_strict
+
+    if cap_fallback > cap_strict:
+        fallback_items = _search_scenes(client, aoi, start_dt, end_dt, cap_fallback, max_items)
+        if fallback_items:
+            return fallback_items[:max_n], True, cap_fallback
+
+    return [], False, cap_strict
 
 
 def check_sentinel2_coverage(
     min_lat: float, max_lat: float, min_lon: float, max_lon: float
 ) -> Dict[str, Any]:
     try:
-        scene = _find_best_scene(
-            min_lon, min_lat, max_lon, max_lat, days_back=180, max_cloud=settings.MAX_CLOUD_COVER
+        scenes, used_fallback, applied_cap = _find_candidate_scenes(
+            min_lon, min_lat, max_lon, max_lat
         )
-        if scene is None:
+        if not scenes:
             return {
                 "layer_name": "s2_ndmi",
                 "status": "unavailable",
                 "resolution_meters": 20.0,
                 "date": "",
                 "cloud_cover_pct": None,
-                "note_fa": "در ۱۸۰ روز گذشته تصویر Sentinel-2 کم‌ابر (زیر ۳۰٪) یافت نشد.",
+                "note_fa": (
+                    f"در {settings.S2_DAYS_BACK} روز گذشته تصویر Sentinel-2 کم‌ابر "
+                    f"(سقف {settings.S2_FALLBACK_CLOUD_COVER:.0f}٪) یافت نشد."
+                ),
             }
+        scene = scenes[0]
         cloud = float(scene.properties.get("eo:cloud_cover", 0.0))
         date_str = scene.datetime.strftime("%Y-%m-%d") if scene.datetime else ""
-        status = "available" if cloud <= 15.0 else "low_quality"
+        status = "available" if (not used_fallback and cloud <= settings.MAX_CLOUD_COVER) else "low_quality"
+        mode_note = (
+            f"حالت جایگزین ابر تا {applied_cap:.0f}٪"
+            if used_fallback
+            else f"حالت سخت‌گیرانه ابر ≤{applied_cap:.0f}٪"
+        )
+        comp_note = (
+            f"آماده ترکیب میانه {len(scenes)} صحنه"
+            if len(scenes) > 1
+            else "۱ صحنه قابل دسترس"
+        )
         return {
             "layer_name": "s2_ndmi",
             "status": status,
@@ -80,7 +148,11 @@ def check_sentinel2_coverage(
             "date": date_str,
             "cloud_cover_pct": round(cloud, 1),
             "scene_id": scene.id,
-            "note_fa": f"تصویر Sentinel-2 L2A تاریخ {date_str} با پوشش ابر کل صحنه {cloud:.1f}% (تفکیک واقعی باند SWIR16: ۲۰ متر) در دسترس است.",
+            "composite_candidates": len(scenes),
+            "note_fa": (
+                f"تصویر Sentinel-2 L2A تاریخ {date_str} با پوشش ابر کل صحنه {cloud:.1f}% "
+                f"({comp_note} · {mode_note} · تفکیک واقعی باند SWIR16: ۲۰ متر)."
+            ),
         }
     except Exception as exc:
         return {
@@ -113,7 +185,6 @@ def _extract_scale_offset(src: rasterio.DatasetReader, asset_obj: Any) -> Tuple[
             if isinstance(rb_scale, (int, float)) and rb_scale > 0:
                 return float(rb_scale), float(rb_offset) if isinstance(rb_offset, (int, float)) else 0.0
 
-    # Heuristic fallback only if Element 84 COG carries raw DN without tags
     return 0.0001, 0.0
 
 
@@ -126,11 +197,8 @@ def _read_band_window(
     out_shape: Tuple[int, int],
 ) -> np.ndarray:
     href = asset_obj.href
-    with rasterio.Env(
-        GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
-        CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".tif,.tiff,.TIF,.TIFF",
-        GDAL_HTTP_TIMEOUT="30",
-    ):
+    resampling = _get_resampling_enum(settings.S2_RESAMPLING)
+    with rasterio.Env(**_gdal_env()):
         with rasterio.open(href) as src:
             left, bottom, right, top = transform_bounds(
                 "EPSG:4326", src.crs, min_lon, min_lat, max_lon, max_lat
@@ -143,7 +211,7 @@ def _read_band_window(
                 1,
                 window=win,
                 out_shape=out_shape,
-                resampling=Resampling.bilinear,
+                resampling=resampling,
                 boundless=True,
                 masked=True,
             )
@@ -168,15 +236,11 @@ def _read_scl_valid_mask(
 ) -> Tuple[np.ndarray, float]:
     """
     Reads Sentinel-2 Scene Classification Layer (SCL) over the exact AOI window.
-    Returns (valid_bool_mask, aoi_cloud_or_shadow_pct).
+    Always uses nearest-neighbor resampling for discrete class IDs.
     Masks: 0=nodata, 1=saturated/defective, 3=cloud shadow, 8=cloud med, 9=cloud high, 10=cirrus, 11=snow/ice.
     """
     href = asset_obj.href
-    with rasterio.Env(
-        GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
-        CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".tif,.tiff,.TIF,.TIFF",
-        GDAL_HTTP_TIMEOUT="30",
-    ):
+    with rasterio.Env(**_gdal_env()):
         with rasterio.open(href) as src:
             left, bottom, right, top = transform_bounds(
                 "EPSG:4326", src.crs, min_lon, min_lat, max_lon, max_lat
@@ -200,68 +264,121 @@ def _read_scl_valid_mask(
             return valid, cloud_pct
 
 
+def combine_scene_median(arrays: List[np.ndarray]) -> np.ndarray:
+    """
+    Pixel-wise nan-median across multiple masked 2D arrays without emitting
+    all-NaN RuntimeWarnings.
+    """
+    if not arrays:
+        raise ValueError("arrays must not be empty")
+    if len(arrays) == 1:
+        return np.array(arrays[0], dtype=np.float32, copy=True)
+    stack = np.stack([np.asarray(a, dtype=np.float32) for a in arrays], axis=0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmedian(stack, axis=0).astype(np.float32)
+
+
 def compute_sentinel2_indices(
     min_lat: float,
     max_lat: float,
     min_lon: float,
     max_lon: float,
-    grid_size: int = 48,
+    grid_size: Optional[int] = None,
 ) -> Tuple[List[Dict[str, Any]], str]:
     """
     Returns (list_of_layer_dicts, summary_message_fa).
-    Computes NDMI and SMTVI (bare-soil moisture & vegetation-adjusted anomaly index).
+    Computes NDMI and SMTVI (bare-soil moisture & vegetation-adjusted anomaly index)
+    using a strict multi-scene nan-median composite when multiple clean scenes exist.
     """
-    scene = _find_best_scene(
-        min_lon, min_lat, max_lon, max_lat, days_back=180, max_cloud=settings.MAX_CLOUD_COVER
+    target_size = max(16, grid_size if grid_size is not None else settings.S2_GRID_SIZE)
+    scenes, used_fallback, applied_cap = _find_candidate_scenes(
+        min_lon, min_lat, max_lon, max_lat
     )
-    if scene is None:
-        return [], "تصویر Sentinel-2 کم‌ابر یافت نشد؛ لایه‌های رطوبت خاک تولید نشدند."
-
-    assets = scene.assets
-    required = ("red", "nir", "swir16")
-    if not all(k in assets for k in required):
-        return [], "باندهای مورد نیاز (red/nir/swir16) در این تصویر موجود نبود."
-
-    out_shape = (grid_size, grid_size)
-    red = _read_band_window(assets["red"], min_lon, min_lat, max_lon, max_lat, out_shape)
-    nir = _read_band_window(assets["nir"], min_lon, min_lat, max_lon, max_lat, out_shape)
-    swir16 = _read_band_window(assets["swir16"], min_lon, min_lat, max_lon, max_lat, out_shape)
-
-    tile_cloud = float(scene.properties.get("eo:cloud_cover", 0.0))
-    aoi_cloud_pct = tile_cloud
-    scl_mask = np.ones(out_shape, dtype=bool)
-    if "scl" in assets:
-        try:
-            scl_mask, aoi_cloud_pct = _read_scl_valid_mask(
-                assets["scl"], min_lon, min_lat, max_lon, max_lat, out_shape
-            )
-        except Exception:
-            scl_mask = np.ones(out_shape, dtype=bool)
-
-    valid_base = scl_mask & np.isfinite(red) & np.isfinite(nir) & np.isfinite(swir16)
-    valid_pct = float(np.mean(valid_base) * 100.0)
-    if valid_pct < 15.0:
+    if not scenes:
         return [], (
-            f"در محدوده انتخابی فقط {valid_pct:.0f}% پیکسل معتبر و بدون ابر یافت شد "
-            f"(ابر محدوده: {aoi_cloud_pct:.1f}%)."
+            f"تصویر Sentinel-2 کم‌ابر در {settings.S2_DAYS_BACK} روز گذشته "
+            f"(سقف {settings.S2_FALLBACK_CLOUD_COVER:.0f}٪) یافت نشد؛ لایه‌های رطوبت خاک تولید نشدند."
         )
 
-    ndvi_den = nir + red
-    ndmi_den = nir + swir16
-    ndvi = np.where(valid_base & (ndvi_den > 0.02), (nir - red) / np.where(ndvi_den > 0.02, ndvi_den, 1.0), np.nan)
-    ndmi = np.where(valid_base & (ndmi_den > 0.02), (nir - swir16) / np.where(ndmi_den > 0.02, ndmi_den, 1.0), np.nan)
-    ndmi = np.clip(ndmi, -1.0, 1.0)
-    ndvi = np.clip(ndvi, -1.0, 1.0)
+    out_shape = (target_size, target_size)
+    required = ("red", "nir", "swir16")
+
+    ndmi_stack: List[np.ndarray] = []
+    ndvi_stack: List[np.ndarray] = []
+    used_dates: List[str] = []
+    used_ids: List[str] = []
+    used_clouds: List[float] = []
+
+    for scene in scenes:
+        assets = scene.assets
+        if not all(k in assets for k in required):
+            continue
+        try:
+            red = _read_band_window(assets["red"], min_lon, min_lat, max_lon, max_lat, out_shape)
+            nir = _read_band_window(assets["nir"], min_lon, min_lat, max_lon, max_lat, out_shape)
+            swir16 = _read_band_window(assets["swir16"], min_lon, min_lat, max_lon, max_lat, out_shape)
+
+            tile_cloud = float(scene.properties.get("eo:cloud_cover", 0.0))
+            aoi_cloud_pct = tile_cloud
+            scl_mask = np.ones(out_shape, dtype=bool)
+            if "scl" in assets:
+                try:
+                    scl_mask, aoi_cloud_pct = _read_scl_valid_mask(
+                        assets["scl"], min_lon, min_lat, max_lon, max_lat, out_shape
+                    )
+                except Exception:
+                    scl_mask = np.ones(out_shape, dtype=bool)
+
+            valid_base = scl_mask & np.isfinite(red) & np.isfinite(nir) & np.isfinite(swir16)
+            scene_valid_pct = float(np.mean(valid_base) * 100.0)
+            if scene_valid_pct < 10.0:
+                continue
+
+            ndvi_den = nir + red
+            ndmi_den = nir + swir16
+            scene_ndvi = np.where(
+                valid_base & (ndvi_den > 0.02),
+                (nir - red) / np.where(ndvi_den > 0.02, ndvi_den, 1.0),
+                np.nan,
+            )
+            scene_ndmi = np.where(
+                valid_base & (ndmi_den > 0.02),
+                (nir - swir16) / np.where(ndmi_den > 0.02, ndmi_den, 1.0),
+                np.nan,
+            )
+            ndmi_stack.append(np.clip(scene_ndmi, -1.0, 1.0).astype(np.float32))
+            ndvi_stack.append(np.clip(scene_ndvi, -1.0, 1.0).astype(np.float32))
+            used_dates.append(scene.datetime.strftime("%Y-%m-%d") if scene.datetime else "")
+            used_ids.append(scene.id)
+            used_clouds.append(aoi_cloud_pct)
+        except Exception:
+            continue
+
+    if not ndmi_stack:
+        return [], "پیکسل معتبر کافی برای محاسبه NDMI پس از حذف ابر و سایه باقی نماند."
+
+    ndmi = combine_scene_median(ndmi_stack)
+    ndvi = combine_scene_median(ndvi_stack)
 
     valid_ndmi = ndmi[np.isfinite(ndmi)]
     if valid_ndmi.size == 0:
-        return [], "پیکسل معتبر کافی برای محاسبه NDMI پس از حذف ابر و سایه باقی نماند."
+        return [], "پیکسل معتبر کافی برای محاسبه NDMI پس از ترکیب میانه باقی نماند."
 
-    bare_mask = np.isfinite(ndmi) & np.isfinite(ndvi) & (ndvi < 0.30)
+    valid_pct = float(valid_ndmi.size / ndmi.size * 100.0)
+    if valid_pct < settings.S2_MIN_VALID_PIXEL_PCT:
+        return [], (
+            f"در محدوده انتخابی حتی پس از ترکیب {len(ndmi_stack)} صحنه فقط {valid_pct:.0f}% پیکسل "
+            f"معتبر و بدون ابر باقی ماند (حداقل مجاز: {settings.S2_MIN_VALID_PIXEL_PCT:.0f}%)."
+        )
+
+    bare_threshold = settings.S2_BARE_SOIL_NDVI_MAX
+    bare_min_ratio = settings.S2_BARE_SOIL_MIN_PCT / 100.0
+    bare_mask = np.isfinite(ndmi) & np.isfinite(ndvi) & (ndvi < bare_threshold)
     bare_ndmi = ndmi[bare_mask]
-    if bare_ndmi.size >= max(10, int(0.10 * valid_ndmi.size)):
+    if bare_ndmi.size >= max(10, int(bare_min_ratio * valid_ndmi.size)):
         ndmi_median = float(np.median(bare_ndmi))
-        baseline_note = "مبنای خاک لخت (NDVI<0.30)"
+        baseline_note = f"مبنای خاک لخت (NDVI<{bare_threshold:.2f})"
     else:
         ndmi_median = float(np.median(valid_ndmi))
         baseline_note = "میانه کل محدوده"
@@ -270,8 +387,27 @@ def compute_sentinel2_indices(
     bare_weight = np.clip(1.0 - np.maximum(np.nan_to_num(ndvi, nan=0.0), 0.0), 0.15, 1.0)
     smtv = np.where(np.isfinite(ndmi), np.clip((ndmi - ndmi_median) * bare_weight, -1.0, 1.0), np.nan)
 
-    date_str = scene.datetime.strftime("%Y-%m-%d") if scene.datetime else ""
-    source_label = f"Sentinel-2 L2A ({scene.id[:24]})"
+    clean_dates = sorted([d for d in used_dates if d])
+    latest_date = clean_dates[-1] if clean_dates else ""
+    date_range = (
+        f"{clean_dates[0]} تا {clean_dates[-1]}"
+        if len(clean_dates) >= 2 and clean_dates[0] != clean_dates[-1]
+        else latest_date
+    )
+    avg_aoi_cloud = float(sum(used_clouds) / len(used_clouds)) if used_clouds else 0.0
+    n_scenes = len(ndmi_stack)
+    cloud_mode = "fallback" if used_fallback else "strict"
+    mode_fa = (
+        f"ابر جایگزین ≤{applied_cap:.0f}٪"
+        if used_fallback
+        else f"ابر سخت‌گیرانه ≤{applied_cap:.0f}٪"
+    )
+    comp_fa = f"میانه {n_scenes} صحنه ({date_range})" if n_scenes > 1 else f"تک‌صحنه {latest_date}"
+    source_label = (
+        f"Sentinel-2 L2A Median ({n_scenes} scenes)"
+        if n_scenes > 1
+        else f"Sentinel-2 L2A ({used_ids[0][:24]})"
+    )
     quality_warn = f" · هشدار: فقط {valid_pct:.0f}% پیکسل بدون ابر" if valid_pct < 70.0 else ""
 
     def pack_layer(name: str, arr: np.ndarray, unit: str, res_m: float, fill_val: float, note: str) -> Dict[str, Any]:
@@ -283,9 +419,13 @@ def compute_sentinel2_indices(
             "layer_name": name,
             "source": source_label,
             "resolution_meters": res_m,
-            "scene_date": date_str,
-            "cloud_cover_pct": round(aoi_cloud_pct, 1),
+            "scene_date": latest_date,
+            "date_range": date_range,
+            "composite_scenes": n_scenes,
+            "cloud_filter_mode": cloud_mode,
+            "cloud_cover_pct": round(avg_aoi_cloud, 1),
             "valid_pixel_pct": round(valid_pct, 1),
+            "scene_ids": used_ids,
             "unit": unit,
             "rows": int(clean.shape[0]),
             "cols": int(clean.shape[1]),
@@ -306,7 +446,7 @@ def compute_sentinel2_indices(
             "idx",
             20.0,
             ndmi_median,
-            f"شاخص رطوبت NDMI از تصویر {date_str} (ابر محدوده: {aoi_cloud_pct:.1f}%، معتبر: {valid_pct:.0f}%) — تفکیک واقعی ۲۰ متر (B11/B08).{quality_warn}",
+            f"شاخص رطوبت NDMI — {comp_fa} ({mode_fa}، ابر محدوده: {avg_aoi_cloud:.1f}%، معتبر: {valid_pct:.0f}%) — تفکیک واقعی ۲۰ متر (B11/B08).{quality_warn}",
         ),
         pack_layer(
             "s2_smtv",
@@ -314,7 +454,10 @@ def compute_sentinel2_indices(
             "idx",
             20.0,
             0.0,
-            f"شاخص رطوبت خاک لخت SMTVI از تصویر {date_str} ({baseline_note}، ابر محدوده: {aoi_cloud_pct:.1f}%، تعدیل‌شده با NDVI و ماسک SCL).{quality_warn}",
+            f"شاخص رطوبت خاک لخت SMTVI — {comp_fa} ({baseline_note}، {mode_fa}، ابر محدوده: {avg_aoi_cloud:.1f}%، تعدیل‌شده با NDVI و ماسک SCL).{quality_warn}",
         ),
     ]
-    return layers, f"۲ لایه واقعی Sentinel-2 تاریخ {date_str} (ابر محدوده {aoi_cloud_pct:.1f}%، پیکسل معتبر {valid_pct:.0f}%) محاسبه شد."
+    return layers, (
+        f"۲ لایه واقعی Sentinel-2 با {comp_fa} ({mode_fa}، ابر محدوده {avg_aoi_cloud:.1f}%، "
+        f"پیکسل معتبر {valid_pct:.0f}%) محاسبه شد."
+    )

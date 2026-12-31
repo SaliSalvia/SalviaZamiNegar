@@ -450,4 +450,85 @@ class TerrainAnalysisAuditTest {
         val surfer = SurveyFormatConverter.toSurferAsciiGrid(grid)
         assertTrue("Surfer export must use blanking sentinel instead of NaN", !surfer.contains("NaN") && surfer.contains("1.70141e+038"))
     }
+
+    @Test
+    fun parseServerPairingInputHandlesUriKeyValueAndMalformedClipboard() {
+        val uriCfg = com.example.data.remote.parseServerPairingInput(
+            "zeminegar://connect?url=https%3A%2F%2Fdemo.trycloudflare.com%2F&token=abc123token"
+        )
+        assertEquals("https://demo.trycloudflare.com", uriCfg?.baseUrl)
+        assertEquals("abc123token", uriCfg?.accessToken)
+
+        val kvCfg = com.example.data.remote.parseServerPairingInput(
+            "url=https://my.domain.ir/\ntoken=secret99"
+        )
+        assertEquals("https://my.domain.ir", kvCfg?.baseUrl)
+        assertEquals("secret99", kvCfg?.accessToken)
+
+        assertEquals(
+            null,
+            com.example.data.remote.parseServerPairingInput("zeminegar://connect?url=%ZZ&token=123")
+        )
+        assertEquals(
+            null,
+            com.example.data.remote.parseServerPairingInput("zeminegar://connect?url=ftp://bad.host&token=123")
+        )
+        assertEquals(null, com.example.data.remote.parseServerPairingInput("random clipboard text"))
+    }
+
+    @Test
+    fun historicOsmCorroboratesInsteadOfPenalizingAndHighRmseCapsStrongGrade() {
+        val n = 48
+        val vals = FloatArray(n * n) { idx ->
+            val r = idx / n
+            val c = idx % n
+            val dr = (r - 24).toFloat()
+            val dc = (c - 24).toFloat()
+            1000f + 5.0f * exp(-(dr * dr + dc * dc) / 14f)
+        }
+        val bounds = GeoBounds(35.0, 35.006, 51.0, 51.007)
+        val grid = ScalarGrid(n, n, bounds, vals, vals.minOrNull()!!, vals.maxOrNull()!!, "m")
+        val analysis = TerrainAnalysisEngine.analyze(grid, filterRadiusCells = 5, anomalySigmaThreshold = 1.4f)
+        val centerLat = bounds.maxLat - (24.0 / (n - 1)) * (bounds.maxLat - bounds.minLat)
+        val centerLon = bounds.minLon + (24.0 / (n - 1)) * (bounds.maxLon - bounds.minLon)
+
+        val historicOsm = listOf(
+            com.example.data.model.OsmContextFeature(
+                kind = "historic", labelFa = "محوطه تاریخی", name = "تپه نمونه",
+                lat = centerLat, lon = centerLon
+            )
+        )
+        val modernOsm = listOf(
+            com.example.data.model.OsmContextFeature(
+                kind = "building", labelFa = "ساختمان مدرن", name = "سوله",
+                lat = centerLat, lon = centerLon
+            )
+        )
+        val baseSummary = SurveyProjectSummary(
+            id = 10L, name = "آزمون تاریخچه", mode = SurveyMode.SURFACE_DEM,
+            centerLat = bounds.centerLat, centerLon = bounds.centerLon, areaWidthMeters = 700.0,
+            sourceLabel = "Benchmark", resolutionMeters = 10.0, rows = n, cols = n,
+            minValue = grid.minValue, maxValue = grid.maxValue, unit = "m",
+            crossValidationRmse = 2.0, crossValidationNote = "", isSample = false, createdAt = 0L, notes = ""
+        )
+
+        val histCand = CandidateFusionEngine.buildCandidates(
+            LoadedSurvey(baseSummary, grid, osmFeatures = historicOsm),
+            analysis, emptyMap(), externalServerConnected = true
+        ).first()
+        val modernCand = CandidateFusionEngine.buildCandidates(
+            LoadedSurvey(baseSummary, grid, osmFeatures = modernOsm),
+            analysis, emptyMap(), externalServerConnected = true
+        ).first()
+        val highRmseCand = CandidateFusionEngine.buildCandidates(
+            LoadedSurvey(baseSummary.copy(crossValidationRmse = 12.5), grid, osmFeatures = historicOsm),
+            analysis, emptyMap(), externalServerConnected = true
+        ).first()
+
+        assertTrue("Historic OSM feature must NOT appear as modern alternative explanation", histCand.alternativeExplanations.isEmpty())
+        assertTrue("Historic OSM feature must appear in supportingEvidence", histCand.supportingEvidence.any { it.contains("تاریخی") })
+        assertTrue("Historic match must score higher confidence than modern confounder", histCand.confidenceScore > modernCand.confidenceScore)
+        assertTrue("Missing Sentinel-2 must still be flagged in errorSources even when server is connected", histCand.errorSources.any { it.contains("Sentinel-2") })
+        assertFalse("High RMSE (>8m) must strictly cap grade below STRONG", highRmseCand.grade == EvidenceGrade.STRONG)
+    }
 }

@@ -111,26 +111,44 @@ object CandidateFusionEngine {
             if (anyNearEdge) {
                 errorSources.add("نزدیکی بخشی از گره‌ها به لبه کادر اسکن")
             }
-            val alts = findAlternativeExplanations(lat, lon, osm)
-            if (alts.isNotEmpty()) {
-                errorSources.add("هم‌جواری با عارضه ثبت‌شده در OpenStreetMap")
+            val osmContext = classifyOsmContext(lat, lon, osm)
+            val alts = osmContext.alternatives
+            if (osmContext.historicMatches.isNotEmpty()) {
+                supporting.addAll(osmContext.historicMatches)
             }
-            val s2Smtv = survey.remoteLayers["s2_smtv"]?.let { sampleGridAtLatLon(it.grid, lat, lon) }
-            val s2Ndmi = survey.remoteLayers["s2_ndmi"]?.let { sampleGridAtLatLon(it.grid, lat, lon) }
+            if (alts.isNotEmpty()) {
+                errorSources.add("هم‌جواری با عارضه مدرن/طبیعی ثبت‌شده در OpenStreetMap")
+            }
+            val s2SmtvLayer = survey.remoteLayers["s2_smtv"]
+            val s2NdmiLayer = survey.remoteLayers["s2_ndmi"]
+            val s2Smtv = s2SmtvLayer?.let { sampleGridAtLatLon(it.grid, lat, lon) }
+            val s2Ndmi = s2NdmiLayer?.let { sampleGridAtLatLon(it.grid, lat, lon) }
             val insarVel = survey.remoteLayers["insar_velocity"]?.let { sampleGridAtLatLon(it.grid, lat, lon) }
+            val s2Cloud = s2SmtvLayer?.cloudCoverPct ?: s2NdmiLayer?.cloudCoverPct
             if (s2Smtv != null && s2Smtv > 0.04f) {
                 supporting.add(String.format(Locale.US, "رد رطوبت خاک لخت در Sentinel-2 SMTVI (%+.2f)", s2Smtv))
             } else if (s2Ndmi != null && s2Ndmi > 0.08f) {
                 supporting.add(String.format(Locale.US, "افزایش رطوبت سطحی در Sentinel-2 NDMI (%+.2f)", s2Ndmi))
             }
+            if (s2Cloud != null && s2Cloud > 20.0) {
+                errorSources.add(String.format(Locale.US, "پوشش ابر نسبتاً بالای Sentinel-2 (%.0f%%)", s2Cloud))
+            }
             if (insarVel != null && insarVel < -5.0f) {
                 supporting.add(String.format(Locale.US, "نشست منطقه‌ای ثبت‌شده در InSAR (%.1f mm/yr)", insarVel))
             }
-            if (survey.remoteLayers.isEmpty() && !externalServerConnected) {
-                contradicting.add("لایه‌های Sentinel-2، InSAR و تصاویر تاریخی هنوز دریافت نشده‌اند (بدون داده).")
-                errorSources.add("عدم دسترسی به لایه‌های تکمیلی Sentinel-2 و InSAR")
+            if (s2SmtvLayer == null && s2NdmiLayer == null) {
+                val msg = if (externalServerConnected) {
+                    "لایه Sentinel-2 هنوز برای این پروژه دریافت نشده است (دکمه پردازش ابری)."
+                } else {
+                    "لایه‌های Sentinel-2، InSAR و تصاویر تاریخی هنوز دریافت نشده‌اند (بدون داده)."
+                }
+                contradicting.add(msg)
+                errorSources.add("عدم دریافت لایه چندطیفی Sentinel-2 برای این محدوده")
+            } else if (insarVel == null) {
+                errorSources.add("عدم پوشش یا عدم دریافت لایه نشست زمین InSAR")
             }
 
+            val highRmse = survey.summary.crossValidationRmse != null && survey.summary.crossValidationRmse > 8.0
             var conf = 34
             conf += ((chain.nodeIds.size - 2).coerceIn(0, 5) * 8)
             conf += if (chain.linearityR2 >= 0.985f) 14 else if (chain.linearityR2 >= 0.96f) 8 else 2
@@ -142,11 +160,12 @@ object CandidateFusionEngine {
             if (survey.summary.crossValidationRmse != null && survey.summary.crossValidationRmse > 6.0) conf -= 8
             if (s2Smtv != null && s2Smtv > 0.04f) conf += 10
             if (insarVel != null && insarVel < -5.0f) conf += 8
+            if (osmContext.historicMatches.isNotEmpty()) conf += 6
             conf -= alts.size * 10
-            val confidenceScore = conf.coerceIn(10, if (chainStable) 96 else 64)
+            val confidenceScore = conf.coerceIn(10, if (chainStable && !highRmse) 96 else 68)
 
             val grade = when {
-                !chainStable -> if (chain.nodeIds.size >= 3 && alts.size <= 1) EvidenceGrade.MEDIUM else EvidenceGrade.WEAK
+                !chainStable || highRmse -> if (chain.nodeIds.size >= 3 && alts.size <= 1) EvidenceGrade.MEDIUM else EvidenceGrade.WEAK
                 chain.nodeIds.size >= 4 && alts.isEmpty() && survey.summary.resolutionMeters <= 16.0 && chain.linearityR2 >= 0.96f -> EvidenceGrade.STRONG
                 chain.nodeIds.size >= 3 && s2Smtv != null && s2Smtv > 0.04f && alts.isEmpty() && chain.linearityR2 >= 0.96f -> EvidenceGrade.STRONG
                 chain.nodeIds.size >= 3 && alts.size <= 1 -> EvidenceGrade.MEDIUM
@@ -250,13 +269,21 @@ object CandidateFusionEngine {
                 contradicting.add(String.format(Locale.US, "خطای راستی‌آزمایی ارتفاعی بالاست (RMSE %.1fm).", survey.summary.crossValidationRmse))
                 errorSources.add(String.format(Locale.US, "خطای راستی‌آزمایی ارتفاعی (RMSE %.1f متر)", survey.summary.crossValidationRmse))
             }
-            val alts = findAlternativeExplanations(a.lat, a.lon, osm)
+            val osmContext = classifyOsmContext(a.lat, a.lon, osm)
+            val alts = osmContext.alternatives
+            if (osmContext.historicMatches.isNotEmpty()) {
+                supporting.addAll(osmContext.historicMatches)
+            }
             if (alts.isNotEmpty()) {
                 contradicting.add("عارضه مدرن یا طبیعی ثبت‌شده در OpenStreetMap در مجاورت این نقطه قرار دارد.")
                 errorSources.add("تداخل احتمالی با عارضه مدرن/طبیعی OpenStreetMap")
             }
-            val s2SmtvPt = survey.remoteLayers["s2_smtv"]?.let { sampleGridAtLatLon(it.grid, a.lat, a.lon) }
+            val s2SmtvLayer = survey.remoteLayers["s2_smtv"]
+            val s2NdmiLayer = survey.remoteLayers["s2_ndmi"]
+            val s2SmtvPt = s2SmtvLayer?.let { sampleGridAtLatLon(it.grid, a.lat, a.lon) }
+            val s2NdmiPt = s2NdmiLayer?.let { sampleGridAtLatLon(it.grid, a.lat, a.lon) }
             val insarPt = survey.remoteLayers["insar_velocity"]?.let { sampleGridAtLatLon(it.grid, a.lat, a.lon) }
+            val s2CloudPt = s2SmtvLayer?.cloudCoverPct ?: s2NdmiLayer?.cloudCoverPct
             if (isSink && insarPt != null) {
                 if (insarPt <= -5.0f) {
                     supporting.add(String.format(Locale.US, "هم‌گرایی با سرعت نشست زمین InSAR (%.1f mm/yr)", insarPt))
@@ -264,11 +291,20 @@ object CandidateFusionEngine {
                     contradicting.add(String.format(Locale.US, "در مقیاس ۱۰۰ متری InSAR نشست محسوسی ثبت نشده (%.1f mm/yr).", insarPt))
                 }
             }
+            val hasMoistureSignal = (s2SmtvPt != null && s2SmtvPt >= 0.05f) ||
+                (s2SmtvPt == null && s2NdmiPt != null && s2NdmiPt >= 0.08f)
             if (s2SmtvPt != null && s2SmtvPt >= 0.05f) {
                 supporting.add(String.format(Locale.US, "ناهنجاری رطوبت خاک لخت Sentinel-2 (%+.2f)", s2SmtvPt))
+            } else if (s2SmtvPt == null && s2NdmiPt != null && s2NdmiPt >= 0.08f) {
+                supporting.add(String.format(Locale.US, "افزایش رطوبت سطحی Sentinel-2 NDMI (%+.2f)", s2NdmiPt))
             }
-            if (survey.remoteLayers.isEmpty() && !externalServerConnected) {
-                errorSources.add("نبود داده‌های چندطیفی Sentinel-2 و نشست InSAR")
+            if (s2CloudPt != null && s2CloudPt > 20.0) {
+                errorSources.add(String.format(Locale.US, "پوشش ابر نسبتاً بالای Sentinel-2 (%.0f%%)", s2CloudPt))
+            }
+            if (s2SmtvLayer == null && s2NdmiLayer == null) {
+                errorSources.add("نبود داده چندطیفی Sentinel-2 برای این محدوده")
+            } else if (insarPt == null) {
+                errorSources.add("نبود پوشش یا عدم دریافت لایه نشست InSAR")
             }
 
             // Adaptive significance: combine robust Z-score with physical metric relief
@@ -287,12 +323,14 @@ object CandidateFusionEngine {
                 (if (a.isStable) 1 else 0) +
                 (if (strongShape) 1 else 0) +
                 (if (isSink && insarPt != null && insarPt <= -5.0f) 1 else 0) +
-                (if (s2SmtvPt != null && s2SmtvPt >= 0.05f) 1 else 0) +
+                (if (hasMoistureSignal) 1 else 0) +
+                (if (osmContext.historicMatches.isNotEmpty()) 1 else 0) +
                 (if (alts.isEmpty()) 1 else -1)
 
-            // Unstable candidates are strictly capped at MEDIUM (never STRONG)
+            val highRmse = survey.summary.crossValidationRmse != null && survey.summary.crossValidationRmse > 8.0
+            // Unstable or high-RMSE candidates are strictly capped at MEDIUM (never STRONG)
             val grade = when {
-                !a.isStable -> if (strongScore >= 1) EvidenceGrade.MEDIUM else EvidenceGrade.WEAK
+                !a.isStable || highRmse -> if (strongScore >= 1) EvidenceGrade.MEDIUM else EvidenceGrade.WEAK
                 strongScore >= 3 -> EvidenceGrade.STRONG
                 strongScore >= 1 -> EvidenceGrade.MEDIUM
                 else -> EvidenceGrade.WEAK
@@ -304,12 +342,13 @@ object CandidateFusionEngine {
             if (strongShape) conf += 12
             if (a.msrmAgreement >= 0.55f) conf += 6
             if (isSink && insarPt != null && insarPt <= -5.0f) conf += 12
-            if (s2SmtvPt != null && s2SmtvPt >= 0.05f) conf += 10
+            if (hasMoistureSignal) conf += 10
+            if (osmContext.historicMatches.isNotEmpty()) conf += 8
             if (a.nearEdge) conf -= 8
             if (survey.summary.resolutionMeters > 18.0) conf -= 8
             if (survey.summary.crossValidationRmse != null && survey.summary.crossValidationRmse > 6.0) conf -= 8
             conf -= alts.size * 12
-            val confidenceScore = conf.coerceIn(8, if (a.isStable) 94 else 62)
+            val confidenceScore = conf.coerceIn(8, if (a.isStable && !highRmse) 94 else 66)
 
             val review = reviews[key]
             candidates.add(
@@ -501,29 +540,56 @@ object CandidateFusionEngine {
         return if (wSum > 0f) sum / wSum else null
     }
 
-    private fun findAlternativeExplanations(
+    private data class OsmContextClassification(
+        val alternatives: List<String>,
+        val historicMatches: List<String>
+    )
+
+    private fun classifyOsmContext(
         lat: Double,
         lon: Double,
         osm: List<OsmContextFeature>
-    ): List<String> {
-        if (osm.isEmpty()) return emptyList()
-        val found = ArrayList<String>()
+    ): OsmContextClassification {
+        if (osm.isEmpty()) return OsmContextClassification(emptyList(), emptyList())
+        val alternatives = ArrayList<String>()
+        val historic = ArrayList<String>()
         val seenKinds = HashSet<String>()
         for (f in osm) {
             val d = haversineMeters(lat, lon, f.lat, f.lon)
             val thresholdMeters = when (f.kind) {
-                "building", "historic" -> 70.0
+                "historic" -> 110.0
+                "building" -> 70.0
                 "road", "waterway" -> 85.0
                 "farmland", "quarry" -> 130.0
                 else -> 95.0
             }
             if (d <= thresholdMeters && seenKinds.add(f.kind)) {
                 val nm = if (f.name.isNotBlank()) " (${f.name})" else ""
-                val centroidNote = if (f.kind == "farmland" || f.kind == "quarry") " از مرکز پلیگون" else ""
-                found.add(String.format(Locale.US, "نزدیکی به %s%s در فاصله ~%.0f متر%s", f.labelFa, nm, d, centroidNote))
+                if (f.kind == "historic") {
+                    historic.add(
+                        String.format(
+                            Locale.US,
+                            "هم‌جواری با اثر تاریخی ثبت‌شده%s در فاصله ~%.0f متر (تایید زمینه باستان‌شناختی؛ احتمال مستندسازی قبلی).",
+                            nm,
+                            d
+                        )
+                    )
+                } else {
+                    val centroidNote = if (f.kind == "farmland" || f.kind == "quarry") " از مرکز پلیگون" else ""
+                    alternatives.add(
+                        String.format(
+                            Locale.US,
+                            "نزدیکی به %s%s در فاصله ~%.0f متر%s",
+                            f.labelFa,
+                            nm,
+                            d,
+                            centroidNote
+                        )
+                    )
+                }
             }
         }
-        return found
+        return OsmContextClassification(alternatives, historic)
     }
 
     private fun haversineMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {

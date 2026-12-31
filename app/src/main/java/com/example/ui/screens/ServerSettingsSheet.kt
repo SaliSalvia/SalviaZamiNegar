@@ -14,10 +14,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -41,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
@@ -49,6 +53,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.ExternalServerConfig
+import com.example.data.remote.parseServerPairingInput
 import com.example.ui.components.LtrMonoText
 import com.example.ui.theme.CopperPrimary
 import com.example.ui.theme.CoralAlert
@@ -68,9 +73,12 @@ fun ServerSettingsSheet(
     onDisconnect: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val context = LocalContext.current
     var urlText by remember(currentConfig) { mutableStateOf(currentConfig.baseUrl) }
     var tokenText by remember(currentConfig) { mutableStateOf(currentConfig.accessToken) }
     var showToken by remember { mutableStateOf(false) }
+    var quickPairNote by remember { mutableStateOf<String?>(null) }
+    var quickPairOk by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -123,6 +131,41 @@ fun ServerSettingsSheet(
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    val raw = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                    val parsed = parseServerPairingInput(raw)
+                    if (parsed != null) {
+                        urlText = parsed.baseUrl
+                        tokenText = parsed.accessToken
+                        quickPairOk = true
+                        quickPairNote = "آدرس و توکن با موفقیت جای‌گذاری شدند؛ در حال آزمایش /health..."
+                        onTestConnection(parsed.baseUrl, parsed.accessToken)
+                    } else {
+                        quickPairOk = false
+                        quickPairNote = "لینک اتصال سریع (zeminegar://connect?...) در کلیپ‌بورد یافت نشد."
+                    }
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("quick_pair_paste_button")
+            ) {
+                Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("جای‌گذاری سریع لینک اتصال سرور")
+            }
+
+            if (quickPairNote != null) {
+                Text(
+                    text = quickPairNote.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (quickPairOk) CyanSecondary else CoralAlert
+                )
             }
 
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {

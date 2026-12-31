@@ -22,6 +22,64 @@ data class ExternalServerConfig(
     val isConfigured: Boolean get() = baseUrl.startsWith("https://") || baseUrl.startsWith("http://")
 }
 
+/**
+ * Parses a one-paste server pairing string produced by `deploy-altare.sh`:
+ * - `zeminegar://connect?url=https%3A%2F%2F...&token=...`
+ * - JSON: `{"url":"https://...","token":"..."}` (or `base_url` / `access_token`)
+ * - Multi-line `url=...` / `token=...` text
+ */
+fun parseServerPairingInput(raw: String): ExternalServerConfig? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+
+    fun normalizeUrl(u: String): String? {
+        val clean = u.trim().trimEnd('/')
+        return if (clean.startsWith("https://") || clean.startsWith("http://")) clean else null
+    }
+
+    if (trimmed.lowercase().startsWith("zeminegar://")) {
+        val query = trimmed.substringAfter("?", missingDelimiterValue = "")
+        if (query.isEmpty()) return null
+        val params = runCatching {
+            val map = mutableMapOf<String, String>()
+            query.split("&").forEach { pair ->
+                val idx = pair.indexOf('=')
+                if (idx > 0) {
+                    val k = java.net.URLDecoder.decode(pair.substring(0, idx), "UTF-8").lowercase()
+                    val v = java.net.URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+                    map[k] = v
+                }
+            }
+            map
+        }.getOrNull() ?: return null
+        val url = normalizeUrl(params["url"].orEmpty().ifBlank { params["base_url"].orEmpty() }) ?: return null
+        val token = params["token"].orEmpty().ifBlank { params["access_token"].orEmpty() }.trim()
+        return ExternalServerConfig(baseUrl = url, accessToken = token)
+    }
+
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+        val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
+        val url = normalizeUrl(obj.optString("url").ifBlank { obj.optString("base_url") }) ?: return null
+        val token = obj.optString("token").ifBlank { obj.optString("access_token") }.trim()
+        return ExternalServerConfig(baseUrl = url, accessToken = token)
+    }
+
+    var foundUrl: String? = null
+    var foundToken = ""
+    trimmed.lines().forEach { line ->
+        val l = line.trim()
+        val lower = l.lowercase()
+        when {
+            lower.startsWith("url=") -> foundUrl = normalizeUrl(l.substringAfter("="))
+            lower.startsWith("base_url=") -> foundUrl = normalizeUrl(l.substringAfter("="))
+            lower.startsWith("token=") -> foundToken = l.substringAfter("=").trim()
+            lower.startsWith("access_token=") -> foundToken = l.substringAfter("=").trim()
+        }
+    }
+    val validUrl = foundUrl ?: return null
+    return ExternalServerConfig(baseUrl = validUrl, accessToken = foundToken)
+}
+
 data class RemoteCoverageEntry(
     val layerName: String,
     val status: String,
@@ -85,7 +143,12 @@ class BackendApiClient(context: Context) {
                 if (!resp.isSuccessful) throw IllegalStateException("پاسخ سرور: HTTP ${resp.code}")
                 val body = resp.body?.string().orEmpty()
                 val json = runCatching { JSONObject(body) }.getOrNull()
-                val insar = if (json?.optBoolean("insar_configured") == true) "InSAR فعال" else "InSAR نیازمند URL"
+                val insarMode = when (json?.optString("insar_source_mode")?.lowercase()) {
+                    "local" -> "InSAR محلی فعال"
+                    "remote" -> "InSAR راه دور فعال"
+                    "disabled" -> "InSAR غیرفعال"
+                    else -> if (json?.optBoolean("insar_configured") == true) "InSAR فعال" else "InSAR نیازمند URL"
+                }
                 val fb = if (json?.optBoolean("firebase_storage_cache") == true) "کش Firebase فعال" else "ذخیره روی DB سرور"
                 val dbLabel = when (json?.optString("db_backend")?.lowercase()) {
                     "sqlite" -> "SQLite"
@@ -95,14 +158,20 @@ class BackendApiClient(context: Context) {
                 val s2Grid = json?.optInt("s2_grid_size", 0) ?: 0
                 val insarGrid = json?.optInt("insar_grid_size", 0) ?: 0
                 val maxAoiM = json?.optInt("max_aoi_width_meters", 0) ?: 0
+                val compScenes = json?.optInt("s2_composite_scenes", 0) ?: 0
+                val maxCloud = if (json != null && json.has("s2_max_cloud_cover") && !json.isNull("s2_max_cloud_cover")) {
+                    json.optDouble("s2_max_cloud_cover", Double.NaN)
+                } else Double.NaN
                 val profileParts = buildList {
                     if (dbLabel.isNotBlank()) add(dbLabel)
                     if (s2Grid > 0) add("S2 ${s2Grid}×${s2Grid}")
+                    if (compScenes > 1) add("میانه $compScenes صحنه")
+                    if (maxCloud.isFinite()) add("ابر ≤${maxCloud.toInt()}%")
                     if (insarGrid > 0) add("InSAR ${insarGrid}×${insarGrid}")
                     if (maxAoiM > 0) add("تا ${maxAoiM / 1000}km")
                 }
                 val profileSuffix = if (profileParts.isNotEmpty()) " · ${profileParts.joinToString(" · ")}" else ""
-                "اتصال موفق (HTTP ${resp.code}) · Sentinel-2 STAC آماده · $insar · $fb$profileSuffix"
+                "اتصال موفق (HTTP ${resp.code}) · Sentinel-2 STAC آماده · $insarMode · $fb$profileSuffix"
             }
         }
     }
