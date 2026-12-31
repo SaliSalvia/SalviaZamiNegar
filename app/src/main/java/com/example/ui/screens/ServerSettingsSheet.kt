@@ -124,9 +124,9 @@ fun ServerSettingsSheet(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = if (currentConfig.isConfigured) {
-                            "سرور خارجی متصل است (آماده دریافت واقعی لایه‌های Sentinel-2 STAC، InSAR و همگام‌سازی بازبینی و گزارش میدانی)."
+                            "سرور خارجی متصل است (آماده دریافت لایه‌های Sentinel-2 STAC، InSAR و همگام‌سازی بازبینی و گزارش میدانی)."
                         } else {
-                            "حالت فعلی: پردازش ۱۰۰٪ محلی روی گوشی. برای سرور قدرتمندتر (۴ گیگ رم، بدون خواب رفتن و بدون نیاز به باز کردن پورت)، اسکریپت deploy-altare.sh را روی Altare با تونل Cloudflare اجرا کرده و آدرس HTTPS و توکن را اینجا وارد کنید (سازگار با Render و هر سرور HTTPS دیگر)."
+                            "حالت فعلی: پردازش ۱۰۰٪ محلی روی گوشی. برای اجرای بک‌اند روی Altare، مخزن GitHub را در App Hosting با Root directory برابر backend متصل و Deploy کنید. پس از تنظیم API_BEARER_TOKEN و اتصال PostgreSQL، آدرس HTTPS و توکن را به لینک اتصال سریع تبدیل کرده و اینجا جای‌گذاری کنید."
                         },
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -172,7 +172,7 @@ fun ServerSettingsSheet(
                 OutlinedTextField(
                     value = urlText,
                     onValueChange = { urlText = it },
-                    label = { Text("آدرس HTTPS سرور (مثال: https://xxx.trycloudflare.com)") },
+                    label = { Text("آدرس HTTPS سرور (مثال: https://your-app.go.altare.global)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     modifier = Modifier
@@ -185,7 +185,7 @@ fun ServerSettingsSheet(
                 OutlinedTextField(
                     value = tokenText,
                     onValueChange = { tokenText = it },
-                    label = { Text("توکن دسترسی (اختیاری — Bearer)") },
+                    label = { Text("توکن دسترسی (Bearer)") },
                     singleLine = true,
                     visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
