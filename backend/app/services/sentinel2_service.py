@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import warnings
 from datetime import datetime, timedelta, timezone
+from itertools import islice
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -51,21 +52,48 @@ def _search_scenes(
     max_cloud: float,
     max_items: int,
 ) -> List[Any]:
-    search = client.search(
-        collections=["sentinel-2-l2a"],
-        intersects=aoi_geojson,
-        datetime=f"{start_dt.strftime('%Y-%m-%d')}/{end_dt.strftime('%Y-%m-%d')}",
-        query={"eo:cloud_cover": {"lt": max_cloud}},
-        max_items=max_items,
-    )
-    items = list(search.items())
-    items.sort(
-        key=lambda it: (
-            float(it.properties.get("eo:cloud_cover", 100.0)),
-            -(it.datetime.timestamp() if it.datetime else 0.0),
+    common = {
+        "collections": ["sentinel-2-l2a"],
+        "intersects": aoi_geojson,
+        "datetime": f"{start_dt.strftime('%Y-%m-%d')}/{end_dt.strftime('%Y-%m-%d')}",
+    }
+    try:
+        search = client.search(
+            **common,
+            query={"eo:cloud_cover": {"lt": max_cloud}},
+            max_items=max_items,
+        )
+        items = list(search.items())
+    except Exception:
+        # Some STAC deployments reject the legacy query extension. Retry without
+        # it, then apply the same strict metadata validation locally. Do not pass
+        # max_items here: it can truncate the unfiltered result set before a later
+        # page contains a scene that satisfies the cloud threshold.
+        #
+        # Keep the compatibility scan bounded to avoid walking an unexpectedly
+        # large catalogue. ItemSearch.items() follows STAC pagination links.
+        fallback_scan_limit = max(200, max_items * 10)
+        fallback_search = client.search(**common)
+        items = list(islice(fallback_search.items(), fallback_scan_limit))
+
+    scored_items = []
+    for item in items:
+        raw_cloud = item.properties.get("eo:cloud_cover")
+        try:
+            cloud = float(raw_cloud)
+        except (TypeError, ValueError):
+            continue
+        if not np.isfinite(cloud) or not 0.0 <= cloud <= 100.0 or cloud >= max_cloud:
+            continue
+        scored_items.append((cloud, item))
+
+    scored_items.sort(
+        key=lambda pair: (
+            pair[0],
+            -(pair[1].datetime.timestamp() if pair[1].datetime else 0.0),
         )
     )
-    return items
+    return [item for _, item in scored_items]
 
 
 def _find_candidate_scenes(

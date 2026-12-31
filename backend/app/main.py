@@ -9,6 +9,7 @@ from typing import List, Optional
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .config import settings
@@ -408,5 +409,17 @@ def save_field_report(req: FieldReportCreateRequest, db: Session = Depends(get_d
         observation=req.observation,
     )
     db.add(row)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Concurrent offline syncs can race after the initial idempotency lookup.
+        db.rollback()
+        existing = (
+            db.query(FieldReportModel)
+            .filter(FieldReportModel.client_uuid == req.client_uuid)
+            .first()
+        )
+        if existing:
+            return {"ok": True, "id": existing.id, "duplicate": True}
+        raise HTTPException(status_code=409, detail="ثبت گزارش میدانی تکراری است.")
     return {"ok": True, "id": row.id, "duplicate": False}
