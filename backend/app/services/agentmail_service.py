@@ -234,8 +234,16 @@ class AgentmailAdapter:
         message = event.get("message")
         if not isinstance(message, dict):
             raise InvalidWebhookPayload("Webhook event has no message object.")
-        if not self.inbox_id or message.get("inbox_id") != self.inbox_id:
+
+        # Use the inbox ID from the verified event. Creating an inbox here would
+        # create a different inbox from the one that received this message.
+        event_inbox_id = message.get("inbox_id")
+        if not isinstance(event_inbox_id, str) or not event_inbox_id.strip():
+            raise InvalidWebhookPayload("Webhook message has no valid inbox_id.")
+        if self.inbox_id and event_inbox_id != self.inbox_id:
             return InboundResult(status="ignored_wrong_inbox", event_id=event_id)
+        if not self.inbox_id:
+            self.inbox_id = event_inbox_id
         if event_id in self._processed_event_id_set:
             return InboundResult(status="duplicate", event_id=event_id)
         if self._is_self_mail(message):
@@ -245,7 +253,7 @@ class AgentmailAdapter:
         message_id = str(message.get("message_id") or "")
         pending = PendingReply(
             event_id=event_id,
-            inbox_id=self.inbox_id,
+            inbox_id=event_inbox_id,
             message_id=message_id,
             thread_id=thread_id,
             sender=str(message.get("from") or ""),

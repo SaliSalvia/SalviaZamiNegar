@@ -181,6 +181,22 @@ class AgentmailAdapterTest(unittest.TestCase):
         self.assertEqual(self.client.inboxes.messages.send_calls, [])
         self.assertEqual(self.client.inboxes.messages.reply_calls, [])
 
+    def test_webhook_uses_event_inbox_when_not_configured(self) -> None:
+        result = self._deliver(_event())
+        self.assertEqual(result.status, "pending_reply_created")
+        self.assertEqual(self.adapter.inbox_id, "inbox_agent")
+        self.assertEqual(self.client.inboxes.create_calls, 0)
+
+        pending = self.adapter.pending_replies[0]
+        self.assertEqual(pending.inbox_id, "inbox_agent")
+        reply = self.adapter.send_pending_reply(
+            pending.event_id, text="Approved reply", approved=True
+        )
+        self.assertEqual(reply.inbox_id, "inbox_agent")
+        self.assertEqual(
+            self.client.inboxes.messages.reply_calls[0]["inbox_id"], "inbox_agent"
+        )
+
     def test_wrong_inbox_is_ignored(self) -> None:
         self.adapter.create_inbox()
         result = self._deliver(_event(event_id="evt_other", inbox_id="inbox_other"))
