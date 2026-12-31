@@ -121,6 +121,11 @@ class AltareConfigTests(unittest.TestCase):
             self.assertIn(payload["db_backend"], ("sqlite", "postgresql", "other"))
             self.assertIn("max_aoi_width_meters", payload)
 
+            config.settings.API_BEARER_TOKEN = ""
+            with self.assertRaises(HTTPException) as missing_ctx:
+                main.verify_token(None)
+            self.assertEqual(missing_ctx.exception.status_code, 503)
+
             config.settings.API_BEARER_TOKEN = "secret-test-token"
             with self.assertRaises(HTTPException) as ctx:
                 main.verify_token(None)
