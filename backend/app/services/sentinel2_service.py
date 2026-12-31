@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import warnings
 from datetime import datetime, timedelta, timezone
+from itertools import islice
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -65,8 +66,15 @@ def _search_scenes(
         items = list(search.items())
     except Exception:
         # Some STAC deployments reject the legacy query extension. Retry without
-        # it, then apply the same strict metadata validation locally.
-        items = list(client.search(**common, max_items=max_items).items())
+        # it, then apply the same strict metadata validation locally. Do not pass
+        # max_items here: it can truncate the unfiltered result set before a later
+        # page contains a scene that satisfies the cloud threshold.
+        #
+        # Keep the compatibility scan bounded to avoid walking an unexpectedly
+        # large catalogue. ItemSearch.items() follows STAC pagination links.
+        fallback_scan_limit = max(200, max_items * 10)
+        fallback_search = client.search(**common)
+        items = list(islice(fallback_search.items(), fallback_scan_limit))
 
     scored_items = []
     for item in items:

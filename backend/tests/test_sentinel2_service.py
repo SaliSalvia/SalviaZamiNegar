@@ -17,14 +17,14 @@ class Sentinel2CloudCoverTests(unittest.TestCase):
             datetime=datetime(2026, 12, 31, tzinfo=timezone.utc),
         )
 
-    def _search(self, client):
+    def _search(self, client, max_items=20):
         return _search_scenes(
             client,
             {"type": "Polygon", "coordinates": []},
             datetime(2026, 1, 1, tzinfo=timezone.utc),
             datetime(2026, 12, 31, tzinfo=timezone.utc),
             max_cloud=30.0,
-            max_items=20,
+            max_items=max_items,
         )
 
     def test_unknown_and_invalid_cloud_cover_are_rejected(self):
@@ -65,6 +65,45 @@ class Sentinel2CloudCoverTests(unittest.TestCase):
 
         self.assertEqual([item.id for item in selected], ["clear"])
         self.assertEqual(client.search.call_count, 2)
+
+    def test_fallback_search_finds_valid_scene_beyond_max_items(self):
+        # The unfiltered STAC response may require another page before a usable
+        # scene appears. The fallback must not reuse the strict search item cap.
+        items = [
+            self._item("cloudy-1", 85.0),
+            self._item("cloudy-2", 72.0),
+            self._item("cloudy-3", 61.0),
+            self._item("later-clear", 12.0),
+        ]
+        client = mock.Mock()
+        client.search.side_effect = [
+            RuntimeError("query extension unsupported"),
+            SimpleNamespace(items=lambda: iter(items)),
+        ]
+
+        selected = self._search(client, max_items=2)
+
+        self.assertEqual([item.id for item in selected], ["later-clear"])
+        self.assertNotIn("max_items", client.search.call_args_list[1].kwargs)
+
+    def test_fallback_scan_is_bounded(self):
+        scanned = []
+
+        def paginated_items():
+            for index in range(250):
+                scanned.append(index)
+                yield self._item(f"cloudy-{index}", 80.0)
+
+        client = mock.Mock()
+        client.search.side_effect = [
+            RuntimeError("query extension unsupported"),
+            SimpleNamespace(items=paginated_items),
+        ]
+
+        selected = self._search(client, max_items=2)
+
+        self.assertEqual(selected, [])
+        self.assertEqual(len(scanned), 200)
 
 
 if __name__ == "__main__":
